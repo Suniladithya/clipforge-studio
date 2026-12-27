@@ -32,6 +32,11 @@ const PATHS = {
   maximize:
     "M8 3H5a2 2 0 0 0-2 2v3 M21 8V5a2 2 0 0 0-2-2h-3 M3 16v3a2 2 0 0 0 2 2h3 M16 21h3a2 2 0 0 0 2-2v-3",
   monitor: "M3 4h18v12H3z M8 20h8 M12 16v4",
+  image: "M4 4h16v16H4z M9 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M20 15l-5-5L4 20",
+  x: "M18 6 6 18 M6 6l12 12",
+  alert: "M12 3 2 20h20z M12 10v4 M12 17h.01",
+  refresh: "M20 11A8 8 0 0 0 6.3 6.3L4 8.5 M4 4v4.5h4.5 M4 13a8 8 0 0 0 13.7 4.7L20 15.5 M20 20v-4.5h-4.5",
+  fileMissing: "M14 3H6v18h12V7z M14 3v4h4 M10 12l4 4 M14 12l-4 4",
 } as const;
 
 export type IconName = keyof typeof PATHS;

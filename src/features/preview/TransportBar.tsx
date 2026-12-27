@@ -13,7 +13,7 @@ export function TransportBar() {
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-3 border-t border-border bg-panel-raised px-3">
-      <div className="w-40 font-mono text-xs tabular-nums">
+      <div className="w-48 font-mono text-xs whitespace-nowrap tabular-nums">
         <span className="text-accent">{formatTimecode(playhead, fps)}</span>
         <span className="text-fg-subtle"> / {formatTimecode(duration, fps)}</span>
       </div>
@@ -26,7 +26,7 @@ export function TransportBar() {
         <IconButton icon="skipForward" label="Go to end" title={PLAYBACK_PENDING} disabled />
       </div>
 
-      <div className="flex w-40 justify-end">
+      <div className="flex w-48 justify-end">
         <IconButton icon="maximize" label="Fullscreen preview" title={PLAYBACK_PENDING} disabled />
       </div>
     </div>

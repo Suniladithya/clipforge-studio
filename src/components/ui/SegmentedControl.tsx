@@ -5,6 +5,9 @@ interface SegmentedControlProps<T extends string> {
   value: T;
   options: readonly T[];
   onValueChange: (value: T) => void;
+  /** Display text per option; defaults to the value itself. */
+  getLabel?: (option: T) => string;
+  size?: "sm" | "md";
   id?: string;
 }
 
@@ -14,6 +17,8 @@ export function SegmentedControl<T extends string>({
   value,
   options,
   onValueChange,
+  getLabel = (o) => o,
+  size = "md",
   id,
 }: SegmentedControlProps<T>) {
   return (
@@ -33,11 +38,12 @@ export function SegmentedControl<T extends string>({
             aria-checked={active}
             onClick={() => onValueChange(option)}
             className={cn(
-              "h-7 flex-1 rounded-[5px] px-1 text-xs font-medium transition-colors",
+              "flex-1 truncate rounded-[5px] px-1 font-medium transition-colors",
+              size === "sm" ? "h-6 text-2xs" : "h-7 text-xs",
               active ? "bg-panel-raised text-accent shadow-sm" : "text-fg-muted hover:text-fg",
             )}
           >
-            {option}
+            {getLabel(option)}
           </button>
         );
       })}

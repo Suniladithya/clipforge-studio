@@ -23,7 +23,7 @@
         "resizable": true,
         "maximized": true,
         "backgroundColor": "#0d0e11",
-        "dragDropEnabled": false
+        "dragDropEnabled": true
       }
     ],
     "security": {
@@ -31,7 +31,7 @@
         "default-src": "'self'",
         "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
-        "img-src": "'self' data: blob:",
+        "img-src": "'self' data: blob: asset: http://asset.localhost",
         "media-src": "'self' blob:",
         "font-src": "'self' data:",
         "connect-src": "'self' ipc: http://ipc.localhost",
@@ -40,6 +40,10 @@
         "frame-ancestors": "'none'"
       },
       "dangerousDisableAssetCspModification": ["style-src"],
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPCACHE/thumbnails/*"]
+      },
       "freezePrototype": true
     }
   },

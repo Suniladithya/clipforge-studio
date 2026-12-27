@@ -14,6 +14,15 @@ export interface SystemInfo {
 
 /** Mirrors `AppError` in src-tauri/src/error.rs. */
 export interface AppError {
-  kind: "internal";
+  kind: "internal" | "database" | "io" | "invalidInput" | "notFound";
   message: string;
+}
+
+/** Readable message from anything a command can reject with. */
+export function errorMessage(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (typeof err === "object" && err !== null && "message" in err) {
+    return String((err as { message: unknown }).message);
+  }
+  return String(err);
 }

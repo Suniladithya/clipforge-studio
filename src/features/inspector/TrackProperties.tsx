@@ -1,4 +1,5 @@
 import { Button, Readout } from "@/components/ui";
+import { useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
 import type { Track } from "@/types/project";
 import { InspectorSection } from "./InspectorSection";
@@ -9,7 +10,7 @@ interface TrackPropertiesProps {
 
 export function TrackProperties({ track }: TrackPropertiesProps) {
   const removeTrack = useTimelineStore((s) => s.removeTrack);
-  const selectTrack = useTimelineStore((s) => s.selectTrack);
+  const select = useSelectionStore((s) => s.select);
   const isVideo = track.kind === "video";
 
   return (
@@ -26,7 +27,7 @@ export function TrackProperties({ track }: TrackPropertiesProps) {
       </InspectorSection>
 
       <div className="flex gap-2 px-3 py-3">
-        <Button size="sm" variant="ghost" onClick={() => selectTrack(null)}>
+        <Button size="sm" variant="ghost" onClick={() => select(null)}>
           Project settings
         </Button>
         <Button size="sm" icon="trash" className="ml-auto" disabled={track.locked} onClick={() => removeTrack(track.id)}>

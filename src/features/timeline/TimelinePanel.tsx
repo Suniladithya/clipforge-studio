@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from "react";
 import { EmptyState, Panel, ScrollArea } from "@/components/ui";
+import { useSelectionStore } from "@/store/selectionStore";
 import { MIN_TIMELINE_SECONDS, useTimelineStore } from "@/store/timelineStore";
 import { RULER_HEIGHT, TRACK_HEADER_WIDTH, majorIntervalFor } from "./constants";
 import { TimelineToolbar } from "./TimelineToolbar";
@@ -13,8 +14,8 @@ export const TimelinePanel = memo(function TimelinePanel() {
   const tracks = useTimelineStore((s) => s.tracks);
   const pxPerSecond = useTimelineStore((s) => s.pxPerSecond);
   const playheadSeconds = useTimelineStore((s) => s.playheadSeconds);
-  const selectedTrackId = useTimelineStore((s) => s.selectedTrackId);
-  const selectTrack = useTimelineStore((s) => s.selectTrack);
+  const selectedTrackId = useSelectionStore((s) => (s.selection?.kind === "track" ? s.selection.id : null));
+  const select = useSelectionStore((s) => s.select);
   const setPlayhead = useTimelineStore((s) => s.setPlayhead);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -60,7 +61,7 @@ export const TimelinePanel = memo(function TimelinePanel() {
           {tracks.map((track) => (
             <div key={track.id} className="flex">
               <TrackHeader track={track} selected={track.id === selectedTrackId} />
-              <TrackLane track={track} width={contentWidth} gridPx={gridPx} onClick={() => selectTrack(null)} />
+              <TrackLane track={track} width={contentWidth} gridPx={gridPx} onClick={() => select(null)} />
             </div>
           ))}
 

@@ -1,5 +1,6 @@
 import { IconButton } from "@/components/ui";
 import { cn } from "@/lib/cn";
+import { useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
 import type { Track } from "@/types/project";
 import { TRACK_HEADER_WIDTH, TRACK_HEIGHT } from "./constants";
@@ -11,7 +12,7 @@ interface TrackHeaderProps {
 
 export function TrackHeader({ track, selected }: TrackHeaderProps) {
   const toggle = useTimelineStore((s) => s.toggleTrackFlag);
-  const selectTrack = useTimelineStore((s) => s.selectTrack);
+  const select = useSelectionStore((s) => s.select);
   const isVideo = track.kind === "video";
 
   return (
@@ -25,7 +26,7 @@ export function TrackHeader({ track, selected }: TrackHeaderProps) {
       <span className={cn("h-full w-1 shrink-0", isVideo ? "bg-track-video" : "bg-track-audio")} />
       <button
         type="button"
-        onClick={() => selectTrack(track.id)}
+        onClick={() => select({ kind: "track", id: track.id })}
         aria-pressed={selected}
         className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch pl-1.5 text-left"
       >
