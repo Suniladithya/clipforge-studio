@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+/* Design tokens. Every colour in the UI comes from here, so the theme can change in one place. */
+@theme {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  --color-app: #0d0e11;        /* window background, gutters */
+  --color-panel: #16181d;      /* panel body */
+  --color-panel-raised: #1c1f25; /* headers, toolbars */
+  --color-surface: #23262e;    /* inputs, buttons */
+  --color-surface-hover: #2c3039;
+  --color-border: #2a2d35;
+  --color-border-strong: #3a3e48;
+
+  --color-fg: #e6e8ec;
+  --color-fg-muted: #9aa0ab;
+  --color-fg-subtle: #6b717c;
+
+  --color-accent: #2fd2c0;
+  --color-accent-hover: #4fe0d0;
+  --color-accent-fg: #062723;
+
+  --color-track-video: #3b82f6;
+  --color-track-audio: #22c55e;
+  --color-playhead: #f43f5e;
+
+  --text-2xs: 0.6875rem;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--color-app);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+    /* Desktop app: no text selection or rubber-band scrolling on chrome. */
+    user-select: none;
+    overflow: hidden;
+  }
+
+  input,
+  textarea {
+    user-select: text;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
+
+  /* Slim, dark scrollbars (WebView2 / Chromium). */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-border-strong);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-fg-subtle);
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}
