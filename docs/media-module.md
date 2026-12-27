@@ -33,17 +33,24 @@ queued again.
 |---|---|---|---|
 | `import_media` | `paths: string[]` (max 500 per call) | `{ queued: MediaAsset[], rejected: {path, reason}[] }` | `allow-import-media` |
 | `list_media` | — | `MediaAsset[]`, newest first, each with a `missing` flag if the original file is gone | `allow-list-media` |
-| `remove_media` | `ids: number[]` | — (deletes the DB rows and our thumbnails, **never** the original files) | `allow-remove-media` |
+| `remove_media` | `ids: number[]` | — (deletes the DB rows, our thumbnails and proxies, and cancels a running proxy encode; **never** the original files) | `allow-remove-media` |
 | `retry_media` | `id: number` | the asset, back in `processing` | `allow-retry-media` |
+| `retry_proxy` | `id: number` | the asset, with its preview proxy queued again | `allow-retry-proxy` |
 
-Event: `media://asset-updated` carries a full `MediaAsset` each time an asset finishes (ready or error).
+Events:
+- `media://asset-updated` carries a full `MediaAsset` each time an asset finishes (ready or error) and when
+  its proxy status changes.
+- `media://proxy-progress` carries `{ id, progress }` (0–1) while a proxy encodes, at most 4 times a second.
+
+Proxies are covered in [playback-engine.md](playback-engine.md#proxies-rust-src-tauri-src-services-proxy-rs).
 
 ## Database
 
 `media_assets` (migration 1 in `src-tauri/src/db/mod.rs`): `id`, `project_id`, `file_path` (unique per project),
 `file_name`, `kind` (video/audio/image), `status` (processing/ready/error), `error`, `file_size`,
 `duration_seconds`, `width`, `height`, `frame_rate`, `video_codec`, `audio_codec`, `audio_channels`,
-`sample_rate`, `thumbnail_path` and `imported_at`. A `projects` table holds one default project until
+`sample_rate`, `thumbnail_path` and `imported_at`. Migration 3 adds `proxy_status` (pending/processing/ready/error),
+`proxy_path` and `proxy_error`. A `projects` table holds one default project until
 project open/save is built. Migrations are tracked with `PRAGMA user_version`.
 
 ## Files: Rust backend (`src-tauri/`)
@@ -52,7 +59,7 @@ project open/save is built. Migrations are tracked with `PRAGMA user_version`.
 |---|---|
 | `Cargo.toml` | Adds `tauri-plugin-dialog` (file picker), `rusqlite` with `bundled` SQLite, and Tauri's `protocol-asset` feature (serves thumbnails) |
 | `build.rs` | Declares the four new commands, so each gets its own permission |
-| `tauri.conf.json` | Enables window drag-and-drop, the asset protocol (scoped to `$APPCACHE/thumbnails/*`) and `asset:` images in the CSP |
+| `tauri.conf.json` | Enables window drag-and-drop, the asset protocol (scoped to `$APPCACHE/thumbnails/*` and `$APPCACHE/proxies/*`) and `asset:` images and media in the CSP |
 | `capabilities/default.json` | Grants `dialog:allow-open` and the four media command permissions |
 | `src/lib.rs` | Startup: opens the database, starts the import workers, resumes interrupted imports, emits progress events |
 | `src/state.rs` | `AppState` (database + import service), shared with commands |

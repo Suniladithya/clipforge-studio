@@ -33,6 +33,20 @@ Invoke-FFmpeg ($still + @("-q:v", "3", "still-photo.jpg"))
 Invoke-FFmpeg (@("-f", "lavfi", "-i", "mandelbrot=size=1024x768", "-frames:v", "1", "-q:v", "3", "fractal.jpeg"))
 Invoke-FFmpeg ($still + @("-c:v", "libwebp", "still-web.webp"))
 
+# Playback test clips: each frame's red level encodes its frame number,
+# R = (frame mod 32) * 8, so a sampled pixel tells which source frame is shown.
+# Green/blue identify the clip. 640x360, 30 fps, 12 s, with a tone.
+foreach ($clip in @(@{ name = "frames-green.mp4"; g = 200; b = 0 }, @{ name = "frames-blue.mp4"; g = 0; b = 200 })) {
+    $geq = "geq=r='mod(N,32)*8':g='$($clip.g)':b='$($clip.b)'"
+    Invoke-FFmpeg @("-f", "lavfi", "-i", "color=c=black:size=640x360:rate=30:duration=12,format=gbrp,$geq",
+                    "-f", "lavfi", "-i", "sine=frequency=550:duration=12",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", "-c:a", "aac", "-shortest", $clip.name)
+}
+# Overlay: left half opaque red, right half fully transparent.
+Invoke-FFmpeg @("-f", "lavfi", "-i", "color=c=red:size=320x360,format=rgba",
+                "-f", "lavfi", "-i", "color=c=black@0.0:size=320x360,format=rgba",
+                "-filter_complex", "[0][1]hstack,format=rgba", "-frames:v", "1", "overlay-half-red.png")
+
 # Negative cases: a corrupt "video" and an unsupported file type.
 Set-Content -Path "corrupt-video.mp4" -Value "this is not a real video file" -Encoding ascii
 Set-Content -Path "notes.txt" -Value "unsupported format" -Encoding ascii

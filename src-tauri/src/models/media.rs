@@ -67,6 +67,38 @@ impl MediaStatus {
     }
 }
 
+/// State of an asset's preview proxy (a small, uniformly-encoded copy used
+/// only for playback in the editor; exports always read the original).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyStatus {
+    /// Waiting in the proxy queue (or not started yet).
+    Pending,
+    Processing,
+    Ready,
+    Error,
+}
+
+impl ProxyStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProxyStatus::Pending => "pending",
+            ProxyStatus::Processing => "processing",
+            ProxyStatus::Ready => "ready",
+            ProxyStatus::Error => "error",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "processing" => ProxyStatus::Processing,
+            "ready" => ProxyStatus::Ready,
+            "error" => ProxyStatus::Error,
+            _ => ProxyStatus::Pending,
+        }
+    }
+}
+
 /// One imported file, as stored in the project database and sent to the UI.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,6 +121,10 @@ pub struct MediaAsset {
     pub sample_rate: Option<u32>,
     pub thumbnail_path: Option<String>,
     pub imported_at: String,
+    pub proxy_status: ProxyStatus,
+    /// Playback proxy inside the app's proxies cache folder, once ready.
+    pub proxy_path: Option<String>,
+    pub proxy_error: Option<String>,
     /// True when the original file is no longer at `file_path`. Computed on read, not stored.
     pub missing: bool,
 }

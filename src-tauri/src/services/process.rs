@@ -3,8 +3,10 @@
 //! on a full pipe), and a hard timeout that kills hung processes.
 
 use std::ffi::OsString;
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,9 +34,9 @@ impl ProcessOutput {
 }
 
 /// Upper bound on captured output; protects memory against runaway tools.
-const MAX_CAPTURE: u64 = 8 * 1024 * 1024;
+const MAX_CAPTURE: usize = 8 * 1024 * 1024;
 
-pub fn run(program: &str, args: &[OsString], timeout: Duration) -> AppResult<ProcessOutput> {
+fn spawn(program: &str, args: &[OsString]) -> AppResult<Child> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -47,25 +49,45 @@ pub fn run(program: &str, args: &[OsString], timeout: Duration) -> AppResult<Pro
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
 
-    let mut child = cmd.spawn().map_err(|e| {
+    cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             AppError::NotFound(format!("{program} is not installed or not on PATH"))
         } else {
             AppError::Io(format!("could not start {program}: {e}"))
         }
-    })?;
+    })
+}
 
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(p) = pipe {
-                let _ = p.take(MAX_CAPTURE).read_to_end(&mut buf);
+/// Reads a pipe to the end on its own thread, keeping at most MAX_CAPTURE
+/// bytes. It keeps reading (and discarding) past the cap so the child never
+/// blocks on a full pipe.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut kept = Vec::new();
+        let Some(mut p) = pipe else { return kept };
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            match p.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let room = MAX_CAPTURE.saturating_sub(kept.len());
+                    kept.extend_from_slice(&chunk[..n.min(room)]);
+                }
             }
-            buf
-        })
-    };
-    let out_thread = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err_thread = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+        }
+        kept
+    })
+}
+
+fn kill(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn run(program: &str, args: &[OsString], timeout: Duration) -> AppResult<ProcessOutput> {
+    let mut child = spawn(program, args)?;
+    let out_thread = drain(child.stdout.take());
+    let err_thread = drain(child.stderr.take());
 
     let started = Instant::now();
     let status = loop {
@@ -73,12 +95,8 @@ pub fn run(program: &str, args: &[OsString], timeout: Duration) -> AppResult<Pro
             break status;
         }
         if started.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(AppError::Internal(format!(
-                "{program} timed out after {}s",
-                timeout.as_secs()
-            )));
+            kill(&mut child);
+            return Err(AppError::Internal(format!("{program} timed out after {}s", timeout.as_secs())));
         }
         thread::sleep(Duration::from_millis(25));
     };
@@ -86,6 +104,66 @@ pub fn run(program: &str, args: &[OsString], timeout: Duration) -> AppResult<Pro
     Ok(ProcessOutput {
         success: status.success(),
         stdout: out_thread.join().unwrap_or_default(),
+        stderr: err_thread.join().unwrap_or_default(),
+    })
+}
+
+/// Message used when a job is cancelled through its flag.
+pub const CANCELLED: &str = "cancelled";
+
+/// Like `run`, but hands each stdout line to `on_line` as it arrives (used for
+/// FFmpeg's `-progress pipe:1`) and kills the process as soon as `cancel` is set.
+/// The returned output's `stdout` is empty (lines went to `on_line`).
+pub fn run_streaming(
+    program: &str,
+    args: &[OsString],
+    timeout: Duration,
+    cancel: &AtomicBool,
+    mut on_line: impl FnMut(&str),
+) -> AppResult<ProcessOutput> {
+    let mut child = spawn(program, args)?;
+    let err_thread = drain(child.stderr.take());
+    let (tx, rx) = mpsc::channel::<String>();
+    let stdout = child.stdout.take();
+    let out_thread = thread::spawn(move || {
+        if let Some(out) = stdout {
+            for line in BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        while let Ok(line) = rx.try_recv() {
+            on_line(&line);
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            kill(&mut child);
+            return Err(AppError::Internal(CANCELLED.into()));
+        }
+        if started.elapsed() > timeout {
+            kill(&mut child);
+            return Err(AppError::Internal(format!("{program} timed out after {}s", timeout.as_secs())));
+        }
+        if let Ok(line) = rx.recv_timeout(Duration::from_millis(50)) {
+            on_line(&line);
+        }
+    };
+    let _ = out_thread.join();
+    for line in rx.try_iter() {
+        on_line(&line);
+    }
+
+    Ok(ProcessOutput {
+        success: status.success(),
+        stdout: Vec::new(),
         stderr: err_thread.join().unwrap_or_default(),
     })
 }

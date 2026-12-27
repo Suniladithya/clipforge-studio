@@ -3,6 +3,9 @@ export type MediaKind = "video" | "audio" | "image";
 
 export type MediaStatus = "processing" | "ready" | "error";
 
+/** Playback proxy state (see src-tauri/src/services/proxy.rs). */
+export type ProxyStatus = "pending" | "processing" | "ready" | "error";
+
 export interface MediaAsset {
   id: number;
   projectId: number;
@@ -22,6 +25,10 @@ export interface MediaAsset {
   sampleRate: number | null;
   thumbnailPath: string | null;
   importedAt: string;
+  proxyStatus: ProxyStatus;
+  /** Playback copy in the app cache (the editor never plays originals). */
+  proxyPath: string | null;
+  proxyError: string | null;
   /** The original file is no longer at `filePath`. */
   missing: boolean;
 }

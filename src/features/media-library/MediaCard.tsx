@@ -4,6 +4,7 @@ import { beginAssetDrag } from "@/features/timeline/interactions";
 import { Icon, IconButton, Spinner } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/format";
+import { useMediaStore } from "@/store/mediaStore";
 import type { MediaAsset } from "@/types/media";
 import { KIND_ICON, MediaThumbnail } from "./MediaThumbnail";
 
@@ -25,6 +26,9 @@ function subtitle(a: MediaAsset): string {
 
 export const MediaCard = memo(function MediaCard({ asset, selected, onSelect, onRemove }: MediaCardProps) {
   const failed = asset.status === "error";
+  const proxyPending = asset.status === "ready" && (asset.proxyStatus === "pending" || asset.proxyStatus === "processing");
+  const proxyFailed = asset.status === "ready" && asset.proxyStatus === "error";
+  const proxyProgress = useMediaStore((s) => s.proxyProgress[asset.id]);
 
   return (
     <li className="group relative [contain-intrinsic-size:auto_150px] [content-visibility:auto]">
@@ -70,6 +74,22 @@ export const MediaCard = memo(function MediaCard({ asset, selected, onSelect, on
               {failed ? "Error" : "Missing"}
             </span>
           )}
+          {proxyPending && (
+            <div
+              className="absolute inset-x-0 bottom-0 h-1 bg-black/60"
+              role="progressbar"
+              aria-label={`Preparing preview copy of ${asset.fileName}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={proxyProgress !== undefined ? Math.round(proxyProgress * 100) : undefined}
+              title="Preparing a lightweight preview copy for smooth playback"
+            >
+              <div
+                className={cn("h-full bg-accent transition-[width]", proxyProgress === undefined && "animate-pulse")}
+                style={{ width: `${Math.round((proxyProgress ?? 0.08) * 100)}%` }}
+              />
+            </div>
+          )}
           {asset.durationSeconds !== null && (
             <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 font-mono text-[10px] text-white tabular-nums">
               {formatDuration(asset.durationSeconds)}
@@ -86,6 +106,16 @@ export const MediaCard = memo(function MediaCard({ asset, selected, onSelect, on
         </div>
       </button>
 
+      {proxyFailed && (
+        <IconButton
+          icon="refresh"
+          label={`Retry the preview copy of ${asset.fileName}`}
+          title={`${asset.proxyError ?? "Preview copy failed"}\nClick to retry`}
+          size="xs"
+          className="absolute top-1 left-1 bg-amber-500 text-black hover:bg-amber-400 hover:text-black"
+          onClick={() => void useMediaStore.getState().retryProxy(asset.id)}
+        />
+      )}
       {asset.status === "ready" && (
         <IconButton
           icon="plus"

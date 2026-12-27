@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { importMedia, listMedia, pickMediaFiles, removeMedia, retryMedia } from "@/lib/tauri/commands";
+import { importMedia, listMedia, pickMediaFiles, removeMedia, retryMedia, retryProxy } from "@/lib/tauri/commands";
 import type { MediaAsset, MediaKind, RejectedFile } from "@/types/media";
 import { errorMessage } from "@/types/system";
 import { useSelectionStore } from "./selectionStore";
@@ -36,6 +36,10 @@ interface MediaState {
   retry: (id: number) => Promise<void>;
   /** Applies a backend `asset-updated` event. */
   applyUpdate: (asset: MediaAsset) => void;
+  /** Proxy encoding progress (0..1) by asset id, while encoding. */
+  proxyProgress: Readonly<Record<number, number>>;
+  setProxyProgress: (id: number, progress: number) => void;
+  retryProxy: (id: number) => Promise<void>;
   dismissNotice: (id: number) => void;
   setQuery: (query: string) => void;
   setKindFilter: (filter: KindFilter) => void;
@@ -43,6 +47,8 @@ interface MediaState {
 }
 
 let noticeId = 1;
+/** Ids removed in this session: late background events for them are ignored. */
+const removedIds = new Set<number>();
 
 function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -116,6 +122,7 @@ export const useMediaStore = create<MediaState>()((set, get) => {
       try {
         await removeMedia(ids);
         const removed = new Set(ids);
+        ids.forEach((id) => removedIds.add(id));
         set((s) => ({ assets: s.assets.filter((a) => !removed.has(a.id)) }));
         ids.forEach((id) => useSelectionStore.getState().clearIf("asset", id));
       } catch (err) {
@@ -135,8 +142,20 @@ export const useMediaStore = create<MediaState>()((set, get) => {
       }
     },
 
+    proxyProgress: {},
+    setProxyProgress: (id, progress) => set((s) => ({ proxyProgress: { ...s.proxyProgress, [id]: progress } })),
+    retryProxy: async (id) => {
+      try {
+        const asset = await retryProxy(id);
+        get().applyUpdate(asset);
+      } catch (err) {
+        fail("Could not retry the preview copy", err);
+      }
+    },
+
     applyUpdate: (asset) =>
       set((s) => {
+        if (removedIds.has(asset.id)) return {};
         const index = s.assets.findIndex((a) => a.id === asset.id);
         const wasProcessing = index === -1 || s.assets[index]?.status === "processing";
         const assets =
@@ -146,7 +165,12 @@ export const useMediaStore = create<MediaState>()((set, get) => {
           const done = batch.done + 1;
           batch = done >= batch.total ? null : { ...batch, done };
         }
-        return { assets, batch };
+        let proxyProgress = s.proxyProgress;
+        if (asset.proxyStatus !== "processing" && asset.id in proxyProgress) {
+          const { [asset.id]: _done, ...rest } = proxyProgress;
+          proxyProgress = rest;
+        }
+        return { assets, batch, proxyProgress };
       }),
 
     dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),

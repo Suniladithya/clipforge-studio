@@ -41,3 +41,10 @@ pub async fn retry_media(state: State<'_, AppState>, id: i64) -> AppResult<Media
     let importer = state.importer.clone();
     blocking(move || importer.retry(id)).await
 }
+
+/// Re-queues the playback proxy for one asset (after a proxy error).
+#[tauri::command]
+pub async fn retry_proxy(state: State<'_, AppState>, id: i64) -> AppResult<MediaAsset> {
+    let proxies = state.proxies.clone();
+    blocking(move || proxies.retry(id)).await
+}

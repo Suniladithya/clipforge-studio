@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState, Panel, ScrollArea } from "@/components/ui";
 import { useMediaStore } from "@/store/mediaStore";
+import { usePlaybackStore } from "@/store/playbackStore";
 import { useSelectedClipIds, useSelectionStore } from "@/store/selectionStore";
 import { pxPerTick, useDisplayProject, useTimelineStore } from "@/store/timelineStore";
 import { clipEnd, type Clip, type MediaAsset } from "@/timeline/model";
@@ -59,6 +60,23 @@ function useRenderWindow(el: HTMLDivElement | null) {
   return win;
 }
 
+/**
+ * While playing, pages the timeline so the playhead stays visible (like
+ * turning a page, rather than scrolling every frame).
+ */
+function useFollowPlayhead(el: HTMLDivElement | null) {
+  const playing = usePlaybackStore((s) => s.playing);
+  useEffect(() => {
+    if (!el || !playing) return;
+    return useTimelineStore.subscribe((s, prev) => {
+      if (s.playhead === prev.playhead) return;
+      const x = s.playhead * pxPerTick(s.pxPerSecond);
+      const visible = el.clientWidth - TRACK_HEADER_WIDTH;
+      if (x < el.scrollLeft || x > el.scrollLeft + visible - 24) el.scrollLeft = Math.max(0, x - 24);
+    });
+  }, [el, playing]);
+}
+
 export const TimelinePanel = memo(function TimelinePanel() {
   const project = useDisplayProject();
   const pxPerSecond = useTimelineStore((s) => s.pxPerSecond);
@@ -73,6 +91,7 @@ export const TimelinePanel = memo(function TimelinePanel() {
     registerViewport(el);
   }, []);
   const win = useRenderWindow(scrollEl);
+  useFollowPlayhead(scrollEl);
 
   const ppt = pxPerTick(pxPerSecond);
   const duration = projectDuration(project);

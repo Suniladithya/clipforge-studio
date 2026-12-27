@@ -3,6 +3,8 @@ import type { SVGProps } from "react";
 /** Inline stroke icons (24x24 grid). Drawn for this project; no icon library dependency. */
 const PATHS = {
   play: "M7 4l13 8-13 8z",
+  pause: "M7 4h3v16H7z M14 4h3v16h-3z",
+  solo: "M3 5h18v14H3z M8 9h8v6H8z",
   skipBack: "M19 20 9 12l10-8z M5 19V5",
   skipForward: "M5 4l10 8-10 8z M19 5v14",
   stepBack: "M15 18l-6-6 6-6",

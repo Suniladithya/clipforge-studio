@@ -8,6 +8,7 @@ fn main() {
             "list_media",
             "remove_media",
             "retry_media",
+            "retry_proxy",
             "load_project",
             "save_project",
         ]),

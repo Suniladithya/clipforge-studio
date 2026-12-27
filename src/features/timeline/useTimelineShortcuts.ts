@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { togglePlayback } from "@/features/preview/playbackActions";
 import { useProjectStore } from "@/store/projectStore";
 import { useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
@@ -14,6 +15,7 @@ import {
 
 /** Keyboard shortcuts, listed for the help popover and documentation. */
 export const SHORTCUTS: readonly (readonly [keys: string, action: string])[] = [
+  ["Space", "Play / pause"],
   ["S  /  Ctrl+B", "Split at playhead (selected clips, or all under it)"],
   ["Delete  /  Backspace", "Delete selected clips"],
   ["Ctrl+D", "Duplicate selected clips"],
@@ -48,7 +50,9 @@ export function useTimelineShortcuts(): void {
       const view = useTimelineStore.getState();
       let handled = true;
 
-      if (ctrl && key === "z" && !e.shiftKey) project.undo();
+      if (key === " " && !ctrl) {
+        if (!e.repeat) togglePlayback();
+      } else if (ctrl && key === "z" && !e.shiftKey) project.undo();
       else if (ctrl && (key === "y" || (key === "z" && e.shiftKey))) project.redo();
       else if (view.draft) handled = false; // no edits while a drag is in progress
       else if (ctrl && key === "d") duplicateSelected();

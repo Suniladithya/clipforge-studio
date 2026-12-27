@@ -33,6 +33,16 @@ export function retryMedia(id: number): Promise<MediaAsset> {
   return invoke<MediaAsset>("retry_media", { id });
 }
 
+/** Re-queues the playback proxy of an asset whose proxy failed. */
+export function retryProxy(id: number): Promise<MediaAsset> {
+  return invoke<MediaAsset>("retry_proxy", { id });
+}
+
+/** URL for a playback proxy (served from the app's proxies cache folder only). */
+export function proxyUrl(path: string): string {
+  return convertFileSrc(path);
+}
+
 // ---- Project ----------------------------------------------------------------
 
 export interface ProjectRecord {

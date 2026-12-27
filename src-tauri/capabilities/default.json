@@ -14,6 +14,7 @@
     "allow-list-media",
     "allow-remove-media",
     "allow-retry-media",
+    "allow-retry-proxy",
     "allow-load-project",
     "allow-save-project"
   ]

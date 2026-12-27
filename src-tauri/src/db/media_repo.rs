@@ -5,11 +5,11 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::error::AppResult;
-use crate::models::media::{MediaAsset, MediaKind, MediaMetadata, MediaStatus};
+use crate::models::media::{MediaAsset, MediaKind, MediaMetadata, MediaStatus, ProxyStatus};
 
 const COLUMNS: &str = "id, project_id, file_path, file_name, kind, status, error, file_size,
     duration_seconds, width, height, frame_rate, video_codec, audio_codec, audio_channels,
-    sample_rate, thumbnail_path, imported_at";
+    sample_rate, thumbnail_path, imported_at, proxy_status, proxy_path, proxy_error";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<MediaAsset> {
     let file_path: String = row.get(2)?;
@@ -35,6 +35,9 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<MediaAsset> {
         sample_rate: row.get(15)?,
         thumbnail_path: row.get(16)?,
         imported_at: row.get(17)?,
+        proxy_status: ProxyStatus::parse(&row.get::<_, String>(18)?),
+        proxy_path: row.get(19)?,
+        proxy_error: row.get(20)?,
     })
 }
 
@@ -125,26 +128,76 @@ pub fn mark_error(conn: &Connection, id: i64, message: &str) -> AppResult<bool> 
 
 pub fn mark_processing(conn: &Connection, id: i64) -> AppResult<bool> {
     let changed = conn.execute(
-        "UPDATE media_assets SET status = 'processing', error = NULL WHERE id = ?1",
+        "UPDATE media_assets SET status = 'processing', error = NULL,
+            proxy_status = 'pending', proxy_error = NULL WHERE id = ?1",
         [id],
     )?;
     Ok(changed > 0)
 }
 
-/// Deletes the rows and returns the thumbnails that belonged to them.
+/// Deletes the rows and returns the generated files (thumbnails, proxies)
+/// that belonged to them, so the caller can delete those too.
 pub fn delete(conn: &Connection, ids: &[i64]) -> AppResult<Vec<String>> {
-    let mut thumbs = Vec::new();
+    let mut files = Vec::new();
     for &id in ids {
-        if let Some(t) = conn
-            .query_row("SELECT thumbnail_path FROM media_assets WHERE id = ?1", [id], |r| {
-                r.get::<_, Option<String>>(0)
+        if let Some((thumb, proxy)) = conn
+            .query_row("SELECT thumbnail_path, proxy_path FROM media_assets WHERE id = ?1", [id], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))
             })
             .optional()?
-            .flatten()
         {
-            thumbs.push(t);
+            files.extend(thumb);
+            files.extend(proxy);
         }
         conn.execute("DELETE FROM media_assets WHERE id = ?1", [id])?;
     }
-    Ok(thumbs)
+    Ok(files)
+}
+
+// ---- proxies ------------------------------------------------------------------
+
+/// Ready assets whose proxy still needs to be made (pending, interrupted, or
+/// marked ready but the file was deleted from the cache).
+pub fn ids_needing_proxy(conn: &Connection) -> AppResult<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, proxy_status, proxy_path FROM media_assets WHERE status = 'ready' ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+    })?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, status, path) = row?;
+        let needs = match ProxyStatus::parse(&status) {
+            ProxyStatus::Error => false,
+            ProxyStatus::Ready => !path.is_some_and(|p| Path::new(&p).is_file()),
+            ProxyStatus::Pending | ProxyStatus::Processing => true,
+        };
+        if needs {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+pub fn set_proxy_status(conn: &Connection, id: i64, status: ProxyStatus, error: Option<&str>) -> AppResult<bool> {
+    let changed = conn.execute(
+        "UPDATE media_assets SET proxy_status = ?2, proxy_error = ?3 WHERE id = ?1",
+        params![id, status.as_str(), error],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Stores a finished proxy. Returns `None` if the asset no longer exists,
+/// otherwise `Some(previous proxy path)` so the caller can delete the old file.
+pub fn set_proxy_ready(conn: &Connection, id: i64, path: &str) -> AppResult<Option<Option<String>>> {
+    let previous: Option<Option<String>> = conn
+        .query_row("SELECT proxy_path FROM media_assets WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?;
+    let Some(previous) = previous else { return Ok(None) };
+    conn.execute(
+        "UPDATE media_assets SET proxy_status = 'ready', proxy_path = ?2, proxy_error = NULL WHERE id = ?1",
+        params![id, path],
+    )?;
+    Ok(Some(previous))
 }

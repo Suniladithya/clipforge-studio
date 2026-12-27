@@ -3,10 +3,10 @@
 A local, offline desktop video editor for Windows 10/11, built with Tauri 2 (Rust) and React + TypeScript.
 Everything runs on your machine. Nothing is uploaded and there's no cloud processing.
 
-> **Status: phase 3, multitrack timeline engine (v0.1.0).** The media library and a working timeline are done:
-> put media and text on tracks, then move, trim, split, duplicate and delete clips, with snapping, multi-select,
-> context menus, keyboard shortcuts and full undo/redo. Everything autosaves to SQLite. Preview playback and
-> export are **not implemented yet**. Their controls are visibly disabled and say why.
+> **Status: phase 4, preview and playback (v0.1.0).** The media library, a working multitrack timeline and a
+> real preview monitor are done. The monitor composites the timeline (overlapping tracks, image and text
+> overlays) from lightweight proxy files, with play/pause, frame stepping, speed, resolution and zoom. Export is
+> **not implemented yet**. Its button is visibly disabled and says why.
 
 ## What works today
 
@@ -30,6 +30,10 @@ Everything runs on your machine. Nothing is uploaded and there's no cloud proces
 | **Undo / redo** | Every edit, including track changes and settings, via Ctrl+Z / Ctrl+Y or the top-bar buttons (200 steps) |
 | **Autosave** | The timeline is saved to SQLite 0.4 s after each edit, and before the window closes. It is restored on launch. |
 | Navigation | Zoom (slider, = / −, Ctrl+wheel around the pointer, zoom to fit). Horizontal scrolling, auto-scroll while dragging. Playhead via ruler, arrow keys, Home/End and ↑/↓ to clip edges. |
+| **Proxies** | Every import gets a preview copy in the background (720p H.264/AAC, AAC audio, WebP images), with a progress bar on the card and Retry on failure. Originals are untouched and are what export will use. |
+| **Preview** | Shows the actual timeline: every track composited bottom to top, image alpha, text overlays, hidden/muted tracks. Exact frame when paused, including at cuts. |
+| **Playback** | Play/pause (**Space**), frame step (← / →), seek anywhere, speed 0.25×–2×, stops at the end. The playhead and timecode follow, and the timeline pages along. |
+| **Monitor** | Preview resolution Full / ½ / ¼, zoom Fit or 25–200%, fullscreen, and "preview only the selected clips" (solo). |
 
 ## Prerequisites (Windows)
 
@@ -59,11 +63,11 @@ Later runs only rebuild what changed. The React UI hot-reloads when you save a f
 | `npm run app:dev` | Runs the desktop app (Rust backend + UI) in development mode |
 | `npm run dev` | UI only in a browser at http://localhost:1420. No backend, so import is disabled there. |
 | `npm run typecheck` | Strict TypeScript check |
-| `npm test` | Unit tests for the timeline engine (Vitest): every edit operation, undo/redo, snapping, save/load |
+| `npm test` | Unit tests (Vitest): every timeline edit operation, undo/redo, snapping, save/load, plus the playback compositor and clock |
 | `npm run build` | Type-check + production frontend build into `dist/` |
 | `npm run app:build` | Optimised release build + NSIS installer in `src-tauri/target/release/bundle/nsis/` |
-| `cd src-tauri; cargo test` | Backend tests, including real imports of generated video, image and audio files (needs FFmpeg) |
-| `powershell -ExecutionPolicy Bypass -File scripts\make-test-media.ps1` | Creates `test-media/` with sample files in all 12 formats, plus a corrupt file and an unsupported one, for manual testing |
+| `cd src-tauri; cargo test` | Backend tests, including real imports and real proxy encodes of generated video, image and audio files (needs FFmpeg) |
+| `powershell -ExecutionPolicy Bypass -File scripts\make-test-media.ps1` | Creates `test-media/` with sample files in all 12 formats, a corrupt file and an unsupported one, plus frame-counter clips and an alpha overlay for checking playback |
 
 ### Where data is stored
 
@@ -71,6 +75,7 @@ Later runs only rebuild what changed. The React UI hot-reloads when you save a f
 |---|---|
 | Project database | `%LOCALAPPDATA%\com.clipforge.studio\clipforge.db` |
 | Thumbnails | `%LOCALAPPDATA%\com.clipforge.studio\thumbnails\` (regenerable cache) |
+| Preview proxies | `%LOCALAPPDATA%\com.clipforge.studio\proxies\` (regenerable cache, about 20 MB per minute of busy 720p; rebuilt at launch if deleted) |
 | Your media | Stays exactly where it was. Only its path is stored. |
 
 ## Project structure
@@ -83,14 +88,17 @@ src/                         React frontend (UI only: no direct disk, process or
   features/<area>/           topbar, media-library, preview, inspector, timeline, status-bar
   timeline/                  Timeline engine: data model, integer timebase, pure edit operations,
                              commands + undo history, snapping, (de)serialisation. No React. Unit-tested.
+  playback/                  Preview engine: compositor (pure, tested), master clock, media element pool,
+                             canvas renderer and sync loop
   store/                     Zustand stores: project (document + history + autosave), timeline (view:
-                             zoom, playhead, drag preview), media, selection, layout (persisted)
+                             zoom, playhead, drag preview), playback (transport + monitor prefs), media,
+                             selection, layout (persisted)
   lib/tauri/                 commands.ts + events.ts: the only IPC boundary to Rust
   types/                     Shared domain types (mirror Rust structs)
 src-tauri/                   Rust backend
   src/lib.rs                 Builder, startup (DB, workers), command registration
   src/commands/              Thin #[tauri::command] handlers
-  src/services/              FFprobe/FFmpeg runners, media import pipeline
+  src/services/              FFprobe/FFmpeg runners, media import pipeline, preview proxy queue
   src/db/                    SQLite connection, migrations, queries
   src/models/                Data types shared by DB, services and commands
   capabilities/default.json  Permissions granted to the main window
@@ -101,6 +109,7 @@ docs/                        Module documentation
 File-by-file guides:
 - [docs/media-module.md](docs/media-module.md): the media module and its commands
 - [docs/timeline-engine.md](docs/timeline-engine.md): the timeline engine, timebase, edit rules, undo and shortcuts
+- [docs/playback-engine.md](docs/playback-engine.md): preview/playback architecture, proxies, sync, testing and performance limits
 
 ## Security model
 
@@ -112,8 +121,8 @@ File-by-file guides:
   loading. A damaged document is never half-loaded.
 - **Commands must be allowed explicitly.** `build.rs` declares every app command, so each one needs an `allow-…`
   entry in the capability file before the UI can call it.
-- **Thumbnails only.** The asset protocol is enabled for the thumbnails folder and nothing else. The UI can't
-  read the database or your media through it.
+- **Generated files only.** The asset protocol is enabled for the thumbnails and proxies folders and nothing
+  else. The UI can't read the database or your media through it. The CSP allows media only from that protocol.
 - **Input validation in Rust.** Imported paths are checked for existence, type (folders are refused) and an
   extension allowlist, then canonicalised. FFmpeg/FFprobe run without a shell, with fixed program names, a hard
   timeout and capped output.
@@ -132,6 +141,10 @@ File-by-file guides:
 - The timeline renders only the clips near the visible area. With 1,006 clips, 20 clip elements were in the DOM.
   Clips are memoised and the project is structurally shared, so an edit re-renders only the clips it changed.
   The playhead is its own layer and moving it doesn't re-render tracks.
+- Preview plays small proxies, not the originals, from a fixed pool of reusable media elements (never created per
+  clip). It draws only when something changes, or every frame while playing. Measured: about 20% of this
+  4-thread CPU while playing two overlapping 720p clips at ½ resolution, 0.1% idle. Limits are in
+  [docs/playback-engine.md](docs/playback-engine.md#performance-limitations).
 - Integer time math, and one copy of the clip map per edit. Dragging 50 selected clips in a 1,000-clip project costs
   about 3 ms of engine work per frame on this laptop.
 
@@ -139,6 +152,6 @@ File-by-file guides:
 
 1. ~~Media import: file dialog, FFprobe metadata, thumbnails, SQLite media table~~ ✔
 2. ~~Timeline engine: tracks, clips, move/trim/split, snapping, undo/redo, autosave in SQLite~~ ✔
-3. Preview playback using proxy media (includes rendering text clips)
+3. ~~Preview playback using proxy media (includes rendering text clips)~~ ✔
 4. Transitions, effects and keyframes UI (the data model already exists)
 5. Export through FFmpeg with progress reporting

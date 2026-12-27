@@ -10,6 +10,13 @@ export function onAssetUpdated(handler: (asset: MediaAsset) => void): Promise<Un
   return listen<MediaAsset>(ASSET_UPDATED, (event) => handler(event.payload));
 }
 
+/** Must match PROXY_PROGRESS_EVENT in src-tauri/src/lib.rs. */
+const PROXY_PROGRESS = "media://proxy-progress";
+
+export function onProxyProgress(handler: (id: number, progress: number) => void): Promise<UnlistenFn> {
+  return listen<{ id: number; progress: number }>(PROXY_PROGRESS, (e) => handler(e.payload.id, e.payload.progress));
+}
+
 export type FileDragEvent =
   | { type: "enter"; paths: string[] }
   | { type: "over" }

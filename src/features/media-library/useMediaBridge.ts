@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { isTauri } from "@/lib/tauri/commands";
-import { onAssetUpdated, onFileDrag } from "@/lib/tauri/events";
+import { onAssetUpdated, onFileDrag, onProxyProgress } from "@/lib/tauri/events";
 import { useMediaStore } from "@/store/mediaStore";
 
 /**
@@ -20,6 +20,7 @@ export function useMediaBridge(): void {
 
     // Subscribe before loading so no update is missed in between.
     keep(onAssetUpdated((asset) => useMediaStore.getState().applyUpdate(asset)));
+    keep(onProxyProgress((id, progress) => useMediaStore.getState().setProxyProgress(id, progress)));
     keep(
       onFileDrag((event) => {
         const s = useMediaStore.getState();

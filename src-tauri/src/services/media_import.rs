@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::proxy::ProxyService;
 use super::{probe, thumbnail};
 use crate::db::{media_repo, Db};
 use crate::error::{AppError, AppResult};
@@ -22,12 +23,16 @@ pub const MAX_FILES_PER_IMPORT: usize = 500;
 /// Receives every asset whose processing finished (ready or error).
 pub trait AssetNotifier: Send + Sync + 'static {
     fn asset_updated(&self, asset: &MediaAsset);
+    /// Proxy encoding progress, 0.0..=1.0 (throttled by the caller).
+    fn proxy_progress(&self, _id: i64, _progress: f32) {}
 }
 
 pub struct ImportService {
     db: Db,
     thumbs_dir: PathBuf,
     queue: Sender<i64>,
+    /// Gets each asset once it is ready (None in tests that don't need proxies).
+    proxies: Option<Arc<ProxyService>>,
 }
 
 impl ImportService {
@@ -38,6 +43,7 @@ impl ImportService {
         thumbs_dir: PathBuf,
         notifier: Arc<dyn AssetNotifier>,
         workers: usize,
+        proxies: Option<Arc<ProxyService>>,
     ) -> AppResult<Arc<Self>> {
         std::fs::create_dir_all(&thumbs_dir)?;
         let (tx, rx) = mpsc::channel::<i64>();
@@ -45,13 +51,14 @@ impl ImportService {
 
         for n in 0..workers.max(1) {
             let (db, dir, rx, notifier) = (db.clone(), thumbs_dir.clone(), rx.clone(), notifier.clone());
+            let proxies = proxies.clone();
             thread::Builder::new()
                 .name(format!("media-worker-{n}"))
-                .spawn(move || worker_loop(&db, &dir, &rx, notifier.as_ref()))
+                .spawn(move || worker_loop(&db, &dir, &rx, notifier.as_ref(), proxies.as_deref()))
                 .map_err(|e| AppError::Internal(format!("could not start media worker: {e}")))?;
         }
 
-        Ok(Arc::new(Self { db, thumbs_dir, queue: tx }))
+        Ok(Arc::new(Self { db, thumbs_dir, queue: tx, proxies }))
     }
 
     pub fn import(&self, project_id: i64, paths: Vec<String>) -> AppResult<ImportResult> {
@@ -135,25 +142,37 @@ impl ImportService {
         Ok(asset)
     }
 
-    /// Removes assets from the project and deletes their generated thumbnails.
-    /// The user's original media files are never touched.
+    /// Removes assets from the project and deletes their generated thumbnails
+    /// and proxies (stopping a proxy encode in progress). The user's original
+    /// media files are never touched.
     pub fn remove(&self, ids: &[i64]) -> AppResult<()> {
-        let thumbs = media_repo::delete(&*self.db.conn()?, ids)?;
-        for t in thumbs {
-            self.delete_thumbnail(Path::new(&t));
+        if let Some(p) = &self.proxies {
+            p.cancel(ids);
+        }
+        let files = media_repo::delete(&*self.db.conn()?, ids)?;
+        for f in files {
+            self.delete_generated(Path::new(&f));
         }
         Ok(())
     }
 
-    /// Only deletes files inside our own thumbnails folder.
-    fn delete_thumbnail(&self, path: &Path) {
+    /// Only deletes files inside our own thumbnails or proxies folders.
+    fn delete_generated(&self, path: &Path) {
         if path.starts_with(&self.thumbs_dir) {
             let _ = std::fs::remove_file(path);
+        } else if let Some(p) = &self.proxies {
+            p.delete_file(path);
         }
     }
 }
 
-fn worker_loop(db: &Db, thumbs_dir: &Path, rx: &Mutex<Receiver<i64>>, notifier: &dyn AssetNotifier) {
+fn worker_loop(
+    db: &Db,
+    thumbs_dir: &Path,
+    rx: &Mutex<Receiver<i64>>,
+    notifier: &dyn AssetNotifier,
+    proxies: Option<&ProxyService>,
+) {
     loop {
         // Hold the lock only while waiting for the next job, not while processing it.
         let next = match rx.lock() {
@@ -162,7 +181,14 @@ fn worker_loop(db: &Db, thumbs_dir: &Path, rx: &Mutex<Receiver<i64>>, notifier: 
         };
         let Ok(id) = next else { return }; // channel closed: app is shutting down
         match process_asset(db, thumbs_dir, id) {
-            Ok(Some(asset)) => notifier.asset_updated(&asset),
+            Ok(Some(asset)) => {
+                notifier.asset_updated(&asset);
+                if asset.status == MediaStatus::Ready {
+                    if let Some(p) = proxies {
+                        p.enqueue(asset.id);
+                    }
+                }
+            }
             Ok(None) => {} // removed while queued
             Err(e) => eprintln!("[media] asset {id}: {e}"),
         }
@@ -334,7 +360,7 @@ mod tests {
         let thumbs = dir.join("thumbs");
         let db = Db::open_in_memory().unwrap();
         let notifier = Arc::new(CollectingNotifier(Mutex::new(Vec::new())));
-        let svc = ImportService::start(db.clone(), thumbs.clone(), notifier.clone(), 2).unwrap();
+        let svc = ImportService::start(db.clone(), thumbs.clone(), notifier.clone(), 2, None).unwrap();
 
         let paths = [&video, &image, &audio].map(|p| p.to_string_lossy().into_owned()).to_vec();
         let result = svc.import(DEFAULT_PROJECT_ID, paths).unwrap();
@@ -389,7 +415,7 @@ mod tests {
         let text = dir.join("notes.txt");
         std::fs::write(&text, "hello").unwrap();
         let db = Db::open_in_memory().unwrap();
-        let svc = ImportService::start(db.clone(), dir.join("thumbs"), Arc::new(CollectingNotifier(Mutex::new(vec![]))), 1).unwrap();
+        let svc = ImportService::start(db.clone(), dir.join("thumbs"), Arc::new(CollectingNotifier(Mutex::new(vec![]))), 1, None).unwrap();
 
         let v = video.to_string_lossy().into_owned();
         let result = svc
@@ -437,7 +463,7 @@ mod tests {
         std::fs::write(&fake, b"this is not a video").unwrap();
         let db = Db::open_in_memory().unwrap();
         let notifier = Arc::new(CollectingNotifier(Mutex::new(vec![])));
-        let svc = ImportService::start(db.clone(), dir.join("thumbs"), notifier.clone(), 1).unwrap();
+        let svc = ImportService::start(db.clone(), dir.join("thumbs"), notifier.clone(), 1, None).unwrap();
 
         let result = svc.import(DEFAULT_PROJECT_ID, vec![fake.to_string_lossy().into_owned()]).unwrap();
         wait_until_processed(&db);

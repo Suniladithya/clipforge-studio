@@ -45,7 +45,7 @@ export const TrackHeader = memo(function TrackHeader({ track, selected, clipCoun
         )}
       </button>
 
-      {isVideo ? (
+      {isVideo && (
         <IconButton
           size="xs"
           icon={track.hidden ? "eyeOff" : "eye"}
@@ -53,15 +53,14 @@ export const TrackHeader = memo(function TrackHeader({ track, selected, clipCoun
           pressed={track.hidden}
           onClick={() => execute(updateTrackCommand(track.id, { hidden: !track.hidden }, "Toggle track visibility"))}
         />
-      ) : (
-        <IconButton
-          size="xs"
-          icon={track.muted ? "volumeOff" : "volume"}
-          label={track.muted ? `Unmute ${track.name}` : `Mute ${track.name}`}
-          pressed={track.muted}
-          onClick={() => execute(updateTrackCommand(track.id, { muted: !track.muted }, "Toggle mute"))}
-        />
       )}
+      <IconButton
+        size="xs"
+        icon={track.muted ? "volumeOff" : "volume"}
+        label={track.muted ? `Unmute ${track.name}` : `Mute ${track.name}`}
+        pressed={track.muted}
+        onClick={() => execute(updateTrackCommand(track.id, { muted: !track.muted }, "Toggle mute"))}
+      />
       <IconButton
         size="xs"
         icon={track.locked ? "lock" : "unlock"}

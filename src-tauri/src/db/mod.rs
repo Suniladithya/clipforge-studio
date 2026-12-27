@@ -78,6 +78,10 @@ const MIGRATIONS: &[&str] = &[
     // 2: the timeline document (tracks, clips, settings) as validated JSON
     "ALTER TABLE projects ADD COLUMN document TEXT;
      ALTER TABLE projects ADD COLUMN updated_at TEXT;",
+    // 3: playback proxies
+    "ALTER TABLE media_assets ADD COLUMN proxy_status TEXT NOT NULL DEFAULT 'pending';
+     ALTER TABLE media_assets ADD COLUMN proxy_path TEXT;
+     ALTER TABLE media_assets ADD COLUMN proxy_error TEXT;",
 ];
 
 fn migrate(conn: &Connection) -> AppResult<()> {
