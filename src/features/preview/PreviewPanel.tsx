@@ -5,8 +5,9 @@ import { resolutionFor } from "@/types/project";
 import { TransportBar } from "./TransportBar";
 
 export const PreviewPanel = memo(function PreviewPanel() {
-  const aspectRatio = useProjectStore((s) => s.aspectRatio);
-  const frameRate = useProjectStore((s) => s.frameRate);
+  const aspectRatio = useProjectStore((s) => s.project.settings.aspectRatio);
+  const frameRate = useProjectStore((s) => s.project.settings.frameRate);
+  const clipCount = useProjectStore((s) => Object.keys(s.project.clips).length);
   const { width, height } = resolutionFor(aspectRatio);
 
   return (
@@ -32,7 +33,9 @@ export const PreviewPanel = memo(function PreviewPanel() {
         >
           <div className="flex flex-col items-center gap-2 px-4 text-center text-fg-subtle">
             <Icon name="film" size={22} />
-            <span className="text-xs">Timeline is empty</span>
+            <span className="text-xs">
+              {clipCount === 0 ? "Timeline is empty" : "Preview rendering arrives in the playback phase"}
+            </span>
           </div>
         </div>
       </div>

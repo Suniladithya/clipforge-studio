@@ -1,6 +1,10 @@
 import { Field, Readout, SegmentedControl, Select, type SelectOption } from "@/components/ui";
+import { setAspectRatioCommand, setFrameRateCommand } from "@/timeline/commands";
+import { ASPECT_RATIOS, FRAME_RATES, type FrameRate } from "@/timeline/model";
+import { projectDuration } from "@/timeline/operations";
+import { formatTicksTimecode } from "@/timeline/time";
 import { useProjectStore } from "@/store/projectStore";
-import { ASPECT_RATIOS, FRAME_RATES, resolutionFor, type FrameRate } from "@/types/project";
+import { resolutionFor } from "@/types/project";
 import { InspectorSection } from "./InspectorSection";
 
 const FRAME_RATE_OPTIONS: readonly SelectOption<FrameRate>[] = FRAME_RATES.map((fps) => ({
@@ -9,11 +13,9 @@ const FRAME_RATE_OPTIONS: readonly SelectOption<FrameRate>[] = FRAME_RATES.map((
 }));
 
 export function ProjectSettings() {
-  const name = useProjectStore((s) => s.name);
-  const aspectRatio = useProjectStore((s) => s.aspectRatio);
-  const frameRate = useProjectStore((s) => s.frameRate);
-  const setAspectRatio = useProjectStore((s) => s.setAspectRatio);
-  const setFrameRate = useProjectStore((s) => s.setFrameRate);
+  const project = useProjectStore((s) => s.project);
+  const execute = useProjectStore((s) => s.execute);
+  const { aspectRatio, frameRate } = project.settings;
   const { width, height } = resolutionFor(aspectRatio);
 
   return (
@@ -26,26 +28,32 @@ export function ProjectSettings() {
               label="Aspect ratio"
               value={aspectRatio}
               options={ASPECT_RATIOS}
-              onValueChange={setAspectRatio}
+              onValueChange={(r) => execute(setAspectRatioCommand(r))}
             />
           )}
         </Field>
-        <Field label="Frame rate">
+        <Field label="Frame rate" hint="Changing it re-aligns clips to the new frame grid.">
           {(id) => (
-            <Select id={id} value={frameRate} options={FRAME_RATE_OPTIONS} onValueChange={setFrameRate} />
+            <Select
+              id={id}
+              value={frameRate}
+              options={FRAME_RATE_OPTIONS}
+              onValueChange={(fps) => execute(setFrameRateCommand(fps))}
+            />
           )}
         </Field>
       </InspectorSection>
 
       <InspectorSection title="Output">
-        <Readout label="Name" value={name} />
+        <Readout label="Name" value={project.name} />
         <Readout label="Resolution" value={`${width} × ${height}`} />
         <Readout label="Frame rate" value={`${frameRate} fps`} />
+        <Readout label="Duration" value={formatTicksTimecode(projectDuration(project), frameRate)} />
+        <Readout label="Tracks / clips" value={`${project.tracks.length} / ${Object.keys(project.clips).length}`} />
       </InspectorSection>
 
       <p className="px-3 py-3 text-xs leading-relaxed text-fg-subtle">
-        Select a track in the timeline to see its properties. Clip properties will appear here once
-        media can be placed on the timeline.
+        Select a clip or track in the timeline to see and edit its properties.
       </p>
     </>
   );

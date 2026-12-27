@@ -37,6 +37,12 @@ const PATHS = {
   alert: "M12 3 2 20h20z M12 10v4 M12 17h.01",
   refresh: "M20 11A8 8 0 0 0 6.3 6.3L4 8.5 M4 4v4.5h4.5 M4 13a8 8 0 0 0 13.7 4.7L20 15.5 M20 20v-4.5h-4.5",
   fileMissing: "M14 3H6v18h12V7z M14 3v4h4 M10 12l4 4 M14 12l-4 4",
+  magnet: "M6 3v8a6 6 0 0 0 12 0V3 M6 3h4v8a2 2 0 0 0 4 0V3h4 M6 7h4 M14 7h4",
+  copy: "M9 9h11v11H9z M5 15H4V4h11v1",
+  text: "M5 6V4h14v2 M12 4v16 M9 20h6",
+  fit: "M3 12h18 M7 8l-4 4 4 4 M17 8l4 4-4 4",
+  chevronRight: "M9 18l6-6-6-6",
+  keyboard: "M3 6h18v12H3z M7 10h.01 M11 10h.01 M15 10h.01 M7 14h10",
 } as const;
 
 export type IconName = keyof typeof PATHS;

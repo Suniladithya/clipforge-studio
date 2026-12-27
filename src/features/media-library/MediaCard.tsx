@@ -1,4 +1,6 @@
 import { memo } from "react";
+import { addAssetAtPlayhead } from "@/features/timeline/actions";
+import { beginAssetDrag } from "@/features/timeline/interactions";
 import { Icon, IconButton, Spinner } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/format";
@@ -29,8 +31,14 @@ export const MediaCard = memo(function MediaCard({ asset, selected, onSelect, on
       <button
         type="button"
         aria-pressed={selected}
-        title={failed && asset.error ? `${asset.fileName}\n${asset.error}` : asset.filePath}
+        title={
+          failed && asset.error
+            ? `${asset.fileName}\n${asset.error}`
+            : `${asset.filePath}\nDrag onto the timeline, or double-click to add at the playhead`
+        }
         onClick={() => onSelect(asset.id)}
+        onPointerDown={(e) => beginAssetDrag(e, asset)}
+        onDoubleClick={() => asset.status === "ready" && addAssetAtPlayhead(asset)}
         onKeyDown={(e) => {
           if (e.key === "Delete") {
             e.preventDefault();
@@ -78,6 +86,15 @@ export const MediaCard = memo(function MediaCard({ asset, selected, onSelect, on
         </div>
       </button>
 
+      {asset.status === "ready" && (
+        <IconButton
+          icon="plus"
+          label={`Add ${asset.fileName} to the timeline at the playhead`}
+          size="xs"
+          className="absolute top-1 right-8 bg-black/60 text-white opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-accent hover:text-accent-fg"
+          onClick={() => addAssetAtPlayhead(asset)}
+        />
+      )}
       <IconButton
         icon="trash"
         label={`Remove ${asset.fileName} from project`}

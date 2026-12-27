@@ -8,6 +8,8 @@ fn main() {
             "list_media",
             "remove_media",
             "retry_media",
+            "load_project",
+            "save_project",
         ]),
     ))
     .expect("failed to run tauri-build");

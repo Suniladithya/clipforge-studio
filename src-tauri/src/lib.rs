@@ -67,6 +67,8 @@ pub fn run() {
             commands::media::list_media,
             commands::media::remove_media,
             commands::media::retry_media,
+            commands::project::load_project,
+            commands::project::save_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipForge Studio");

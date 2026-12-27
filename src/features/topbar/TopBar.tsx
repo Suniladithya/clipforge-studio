@@ -1,14 +1,51 @@
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import { Button, IconButton } from "@/components/ui";
+import { cn } from "@/lib/cn";
+import { renameProjectCommand } from "@/timeline/commands";
 import { useLayoutStore } from "@/store/layoutStore";
 import { useProjectStore } from "@/store/projectStore";
 
-const NOT_YET = "Not available yet: arrives with the editing features";
+const SAVE_LABEL = { saved: "Saved", pending: "Unsaved changes", saving: "Saving…", error: "Save failed" } as const;
+
+function ProjectNameInput() {
+  const name = useProjectStore((s) => s.project.name);
+  const execute = useProjectStore((s) => s.execute);
+  const [draft, setDraft] = useState(name);
+  useEffect(() => setDraft(name), [name]);
+
+  const commit = () => {
+    if (draft.trim()) execute(renameProjectCommand(draft));
+    else setDraft(name);
+  };
+
+  return (
+    <input
+      aria-label="Project name"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") {
+          setDraft(name);
+          e.currentTarget.blur();
+        }
+      }}
+      spellCheck={false}
+      maxLength={80}
+      className="h-7 w-56 rounded-md border border-transparent bg-transparent px-2 text-[13px] text-fg hover:border-border focus:border-accent focus:bg-surface focus:outline-none"
+    />
+  );
+}
 
 export const TopBar = memo(function TopBar() {
-  const name = useProjectStore((s) => s.name);
-  const setName = useProjectStore((s) => s.setName);
   const resetLayout = useLayoutStore((s) => s.resetLayout);
+  const undoEntry = useProjectStore((s) => s.history.past.at(-1));
+  const redoEntry = useProjectStore((s) => s.history.future[0]);
+  const undo = useProjectStore((s) => s.undo);
+  const redo = useProjectStore((s) => s.redo);
+  const saveState = useProjectStore((s) => s.saveState);
+  const saveError = useProjectStore((s) => s.saveError);
 
   return (
     <header className="flex h-11 shrink-0 items-center gap-3 px-3">
@@ -20,22 +57,28 @@ export const TopBar = memo(function TopBar() {
       </div>
 
       <div className="h-5 w-px bg-border" />
-
-      <input
-        aria-label="Project name"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        onBlur={(e) => {
-          if (!e.target.value.trim()) setName("Untitled Project");
-        }}
-        spellCheck={false}
-        maxLength={80}
-        className="h-7 w-56 rounded-md border border-transparent bg-transparent px-2 text-[13px] text-fg hover:border-border focus:border-accent focus:bg-surface focus:outline-none"
-      />
+      <ProjectNameInput />
+      <span
+        role="status"
+        title={saveError ?? "Every edit is saved automatically to the project database"}
+        className={cn("text-2xs", saveState === "error" ? "text-rose-400" : "text-fg-subtle")}
+      >
+        {SAVE_LABEL[saveState]}
+      </span>
 
       <div className="ml-auto flex items-center gap-1">
-        <IconButton icon="undo" label="Undo" title={`Undo. ${NOT_YET}`} disabled />
-        <IconButton icon="redo" label="Redo" title={`Redo. ${NOT_YET}`} disabled />
+        <IconButton
+          icon="undo"
+          label={undoEntry ? `Undo ${undoEntry.label} (Ctrl+Z)` : "Nothing to undo"}
+          disabled={!undoEntry}
+          onClick={undo}
+        />
+        <IconButton
+          icon="redo"
+          label={redoEntry ? `Redo ${redoEntry.label} (Ctrl+Y)` : "Nothing to redo"}
+          disabled={!redoEntry}
+          onClick={redo}
+        />
         <IconButton icon="layout" label="Reset panel layout" onClick={resetLayout} />
         <div className="mx-1 h-5 w-px bg-border" />
         <Button variant="primary" icon="export" disabled title="Export arrives once FFmpeg rendering is implemented">

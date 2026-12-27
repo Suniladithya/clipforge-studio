@@ -1,21 +1,19 @@
-export type AspectRatio = "16:9" | "9:16" | "1:1" | "4:5" | "21:9";
+/**
+ * Project types live in the timeline model (src/timeline/model.ts); this
+ * module re-exports the ones UI code commonly needs.
+ */
+import type { AspectRatio } from "@/timeline/model";
 
-export const ASPECT_RATIOS: readonly AspectRatio[] = ["16:9", "9:16", "1:1", "4:5", "21:9"];
-
-export type FrameRate = 24 | 25 | 30 | 50 | 60;
-
-export const FRAME_RATES: readonly FrameRate[] = [24, 25, 30, 50, 60];
-
-export type TrackKind = "video" | "audio";
-
-export interface Track {
-  id: string;
-  kind: TrackKind;
-  name: string;
-  muted: boolean;
-  locked: boolean;
-  hidden: boolean;
-}
+export {
+  ASPECT_RATIOS,
+  FRAME_RATES,
+  type AspectRatio,
+  type Clip,
+  type FrameRate,
+  type Project,
+  type Track,
+  type TrackKind,
+} from "@/timeline/model";
 
 /** Output resolution for an aspect ratio, based on a 1080p short side. */
 export function resolutionFor(ratio: AspectRatio): { width: number; height: number } {

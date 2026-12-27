@@ -3,8 +3,9 @@
 A local, offline desktop video editor for Windows 10/11, built with Tauri 2 (Rust) and React + TypeScript.
 Everything runs on your machine. Nothing is uploaded and there's no cloud processing.
 
-> **Status: phase 2, media management (v0.1.0).** The workspace UI and a working media library are done:
-> import, FFprobe metadata, thumbnails and a SQLite project database. Timeline clips, playback and
+> **Status: phase 3, multitrack timeline engine (v0.1.0).** The media library and a working timeline are done:
+> put media and text on tracks, then move, trim, split, duplicate and delete clips, with snapping, multi-select,
+> context menus, keyboard shortcuts and full undo/redo. Everything autosaves to SQLite. Preview playback and
 > export are **not implemented yet**. Their controls are visibly disabled and say why.
 
 ## What works today
@@ -20,8 +21,15 @@ Everything runs on your machine. Nothing is uploaded and there's no cloud proces
 | **Library** | Search by name, filter by type (with counts), live import progress, per-file errors with Retry, "missing file" detection, and a detailed inspector |
 | **Remove** | Removes an asset from the project (trash button, the Delete key or the inspector). **Original files are never modified or deleted.** |
 | **Database** | Assets are stored in SQLite and reload when the app starts. Imports interrupted by closing the app resume automatically. |
-| Project | Rename the project, and pick the aspect ratio and frame rate (held in memory for now) |
-| Timeline | Add, select and delete tracks. Hide, mute and lock toggles. Zoom. Click or drag the ruler to move the playhead. |
+| Project | Rename the project, and pick the aspect ratio and frame rate (changing the frame rate re-aligns clips to the new frame grid) |
+| **Timeline clips** | Drag media from the library onto a track, or below the last track to create a new one. A double-click or the **+** on a card adds it at the playhead. Video, audio, image and **text** clips are supported. |
+| **Editing** | Move clips, including between tracks. Trim either end. **Split** at the playhead. Delete, duplicate. Every edit updates the clip's source in/out points. Dropping onto other clips overwrites them, as in other NLEs. |
+| **Selection** | Click, Ctrl/Shift+click, drag a box on empty space, or Ctrl+A. Right-click a clip, lane or track header for a context menu. |
+| **Snapping** | Clip edges snap to other clip edges, the playhead and 0 (magnet button or **N**; hold **Alt** while dragging to invert) |
+| **Tracks** | Multiple video and audio tracks. Lock, mute, hide. Drag a header's bottom edge to change its height. |
+| **Undo / redo** | Every edit, including track changes and settings, via Ctrl+Z / Ctrl+Y or the top-bar buttons (200 steps) |
+| **Autosave** | The timeline is saved to SQLite 0.4 s after each edit, and before the window closes. It is restored on launch. |
+| Navigation | Zoom (slider, = / −, Ctrl+wheel around the pointer, zoom to fit). Horizontal scrolling, auto-scroll while dragging. Playhead via ruler, arrow keys, Home/End and ↑/↓ to clip edges. |
 
 ## Prerequisites (Windows)
 
@@ -51,6 +59,7 @@ Later runs only rebuild what changed. The React UI hot-reloads when you save a f
 | `npm run app:dev` | Runs the desktop app (Rust backend + UI) in development mode |
 | `npm run dev` | UI only in a browser at http://localhost:1420. No backend, so import is disabled there. |
 | `npm run typecheck` | Strict TypeScript check |
+| `npm test` | Unit tests for the timeline engine (Vitest): every edit operation, undo/redo, snapping, save/load |
 | `npm run build` | Type-check + production frontend build into `dist/` |
 | `npm run app:build` | Optimised release build + NSIS installer in `src-tauri/target/release/bundle/nsis/` |
 | `cd src-tauri; cargo test` | Backend tests, including real imports of generated video, image and audio files (needs FFmpeg) |
@@ -72,7 +81,10 @@ src/                         React frontend (UI only: no direct disk, process or
   components/ui/             Reusable primitives (Button, Panel, Splitter, SearchInput, Notice, Spinner…)
   components/layout/         EditorLayout: five resizable regions
   features/<area>/           topbar, media-library, preview, inspector, timeline, status-bar
-  store/                     Zustand stores: layout (persisted), project, timeline, media, selection
+  timeline/                  Timeline engine: data model, integer timebase, pure edit operations,
+                             commands + undo history, snapping, (de)serialisation. No React. Unit-tested.
+  store/                     Zustand stores: project (document + history + autosave), timeline (view:
+                             zoom, playhead, drag preview), media, selection, layout (persisted)
   lib/tauri/                 commands.ts + events.ts: the only IPC boundary to Rust
   types/                     Shared domain types (mirror Rust structs)
 src-tauri/                   Rust backend
@@ -86,12 +98,18 @@ scripts/                     Developer scripts (test media generator)
 docs/                        Module documentation
 ```
 
-See [docs/media-module.md](docs/media-module.md) for a file-by-file guide to the media module and its commands.
+File-by-file guides:
+- [docs/media-module.md](docs/media-module.md): the media module and its commands
+- [docs/timeline-engine.md](docs/timeline-engine.md): the timeline engine, timebase, edit rules, undo and shortcuts
 
 ## Security model
 
 - **Least-privilege capabilities.** The main window gets `core:app`, `core:event` and `core:window` defaults,
-  `dialog:allow-open` (the file picker only), and one permission per app command. No `fs`, `shell` or HTTP access.
+  `core:window:allow-destroy` (so the window can finish saving before it closes), `dialog:allow-open` (the file
+  picker only), and one permission per app command. No `fs`, `shell` or HTTP access.
+- **Project documents are validated twice.** Rust checks size (16 MB cap), JSON shape and name before storing. The
+  UI parses every field and checks the timeline invariants (no overlaps, frame-aligned, inside the source) before
+  loading. A damaged document is never half-loaded.
 - **Commands must be allowed explicitly.** `build.rs` declares every app command, so each one needs an `allow-…`
   entry in the capability file before the UI can call it.
 - **Thumbnails only.** The asset protocol is enabled for the thumbnails folder and nothing else. The UI can't
@@ -111,11 +129,16 @@ See [docs/media-module.md](docs/media-module.md) for a file-by-file guide to the
   and `content-visibility`, so large libraries stay cheap to render.
 - SQLite runs in WAL mode, and the database lock is never held while FFmpeg works.
 - Measured with 13 assets loaded: the Rust backend uses about 30 MB and almost no CPU when idle.
+- The timeline renders only the clips near the visible area. With 1,006 clips, 20 clip elements were in the DOM.
+  Clips are memoised and the project is structurally shared, so an edit re-renders only the clips it changed.
+  The playhead is its own layer and moving it doesn't re-render tracks.
+- Integer time math, and one copy of the clip map per edit. Dragging 50 selected clips in a 1,000-clip project costs
+  about 3 ms of engine work per frame on this laptop.
 
 ## Roadmap (next phases)
 
 1. ~~Media import: file dialog, FFprobe metadata, thumbnails, SQLite media table~~ ✔
-2. Project persistence in SQLite (projects, tracks, clips)
-3. Clips on the timeline: placing media, move, trim, split, snapping
-4. Preview playback using proxy media
+2. ~~Timeline engine: tracks, clips, move/trim/split, snapping, undo/redo, autosave in SQLite~~ ✔
+3. Preview playback using proxy media (includes rendering text clips)
+4. Transitions, effects and keyframes UI (the data model already exists)
 5. Export through FFmpeg with progress reporting

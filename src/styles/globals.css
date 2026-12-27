@@ -23,7 +23,10 @@
 
   --color-track-video: #3b82f6;
   --color-track-audio: #22c55e;
+  --color-track-image: #8b5cf6;
+  --color-track-text: #f59e0b;
   --color-playhead: #f43f5e;
+  --color-snap: #facc15;
 
   --text-2xs: 0.6875rem;
 }

@@ -7,11 +7,14 @@
     "core:app:default",
     "core:event:default",
     "core:window:default",
+    "core:window:allow-destroy",
     "dialog:allow-open",
     "allow-get-system-info",
     "allow-import-media",
     "allow-list-media",
     "allow-remove-media",
-    "allow-retry-media"
+    "allow-retry-media",
+    "allow-load-project",
+    "allow-save-project"
   ]
 }

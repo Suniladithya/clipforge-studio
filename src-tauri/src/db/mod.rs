@@ -1,6 +1,7 @@
 //! SQLite project database: connection setup and schema migrations.
 
 pub mod media_repo;
+pub mod project_repo;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -74,6 +75,9 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (project_id, file_path)
      );
      CREATE INDEX idx_media_assets_project ON media_assets(project_id);",
+    // 2: the timeline document (tracks, clips, settings) as validated JSON
+    "ALTER TABLE projects ADD COLUMN document TEXT;
+     ALTER TABLE projects ADD COLUMN updated_at TEXT;",
 ];
 
 fn migrate(conn: &Connection) -> AppResult<()> {

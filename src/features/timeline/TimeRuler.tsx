@@ -1,38 +1,40 @@
-import { useMemo, useRef, type PointerEvent } from "react";
+import { memo, useMemo } from "react";
 import { formatRulerLabel } from "@/lib/time";
+import { pxPerTick, useTimelineStore } from "@/store/timelineStore";
 import { RULER_HEIGHT, majorIntervalFor } from "./constants";
+import { clientToContent } from "./geometry";
+import { startPointerDrag } from "./pointerDrag";
 
 interface TimeRulerProps {
   pxPerSecond: number;
-  durationSeconds: number;
-  playheadSeconds: number;
-  onSeek: (seconds: number) => void;
+  width: number;
+  /** Visible window in seconds; only labels inside it are rendered. */
+  fromSeconds: number;
+  toSeconds: number;
 }
 
 /**
- * Time ruler. Minor ticks are a CSS gradient (no DOM nodes); only labelled
- * major ticks are elements, so the element count stays small at any zoom.
+ * Time ruler. Minor ticks are a CSS gradient (no DOM nodes) and only the
+ * labelled ticks in the visible window are elements. Click or drag to seek.
  */
-export function TimeRuler({ pxPerSecond, durationSeconds, playheadSeconds, onSeek }: TimeRulerProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  const width = durationSeconds * pxPerSecond;
+export const TimeRuler = memo(function TimeRuler({ pxPerSecond, width, fromSeconds, toSeconds }: TimeRulerProps) {
   const major = majorIntervalFor(pxPerSecond);
   const majorPx = major * pxPerSecond;
 
   const labels = useMemo(() => {
     const out: number[] = [];
-    for (let t = 0; t <= durationSeconds; t += major) out.push(t);
+    for (let t = Math.max(0, Math.floor(fromSeconds / major) * major); t <= toSeconds; t += major) out.push(t);
     return out;
-  }, [durationSeconds, major]);
+  }, [fromSeconds, toSeconds, major]);
 
-  const seekFromPointer = (e: PointerEvent<HTMLDivElement>) => {
-    const rect = ref.current?.getBoundingClientRect();
-    if (rect) onSeek((e.clientX - rect.left) / pxPerSecond);
+  const seek = (clientX: number, clientY: number) => {
+    const pos = clientToContent(clientX, clientY);
+    const { setPlayhead, pxPerSecond: pps } = useTimelineStore.getState();
+    if (pos) setPlayhead(Math.max(0, pos.x) / pxPerTick(pps));
   };
 
   return (
     <div
-      ref={ref}
       aria-label="Time ruler: click or drag to move the playhead"
       className="relative shrink-0 cursor-pointer border-b border-border bg-panel-raised"
       style={{
@@ -44,11 +46,9 @@ export function TimeRuler({ pxPerSecond, durationSeconds, playheadSeconds, onSee
         backgroundRepeat: "no-repeat",
       }}
       onPointerDown={(e) => {
-        e.currentTarget.setPointerCapture(e.pointerId);
-        seekFromPointer(e);
-      }}
-      onPointerMove={(e) => {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) seekFromPointer(e);
+        if (e.button !== 0) return;
+        seek(e.clientX, e.clientY);
+        startPointerDrag(e, { onMove: (p) => seek(p.clientX, p.clientY), onEnd: () => {} }, { threshold: 0 });
       }}
     >
       {labels.map((t) => (
@@ -56,14 +56,6 @@ export function TimeRuler({ pxPerSecond, durationSeconds, playheadSeconds, onSee
           <span className="absolute top-1 left-1 font-mono text-[10px] text-fg-subtle">{formatRulerLabel(t)}</span>
         </div>
       ))}
-
-      {/* Playhead handle */}
-      <div
-        className="pointer-events-none absolute bottom-0 -translate-x-1/2"
-        style={{ left: playheadSeconds * pxPerSecond }}
-      >
-        <div className="h-0 w-0 border-x-[6px] border-t-[8px] border-x-transparent border-t-playhead" />
-      </div>
     </div>
   );
-}
+});

@@ -33,6 +33,24 @@ export function retryMedia(id: number): Promise<MediaAsset> {
   return invoke<MediaAsset>("retry_media", { id });
 }
 
+// ---- Project ----------------------------------------------------------------
+
+export interface ProjectRecord {
+  id: number;
+  name: string;
+  /** Timeline document JSON; null until the first save. */
+  document: string | null;
+  updatedAt: string | null;
+}
+
+export function loadProject(): Promise<ProjectRecord> {
+  return invoke<ProjectRecord>("load_project");
+}
+
+export function saveProject(document: string): Promise<void> {
+  return invoke<void>("save_project", { document });
+}
+
 /** Opens the native file picker. Resolves to [] if the user cancels. */
 export async function pickMediaFiles(): Promise<string[]> {
   const all = Object.values(SUPPORTED_EXTENSIONS).flat();
