@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db::Db;
 use crate::models::media::MediaAsset;
+use crate::services::export::{ExportFinished, ExportNotifier, ExportProgress, ExportService};
 use crate::services::media_import::{AssetNotifier, ImportService};
 use crate::services::proxy::ProxyService;
 use crate::state::AppState;
@@ -19,6 +20,10 @@ use crate::state::AppState;
 pub const ASSET_UPDATED_EVENT: &str = "media://asset-updated";
 /// Event with `{ id, progress }` while a playback proxy is being encoded.
 pub const PROXY_PROGRESS_EVENT: &str = "media://proxy-progress";
+/// Export progress (percentage, frames, speed, time left).
+pub const EXPORT_PROGRESS_EVENT: &str = "export://progress";
+/// Export result: done (with the file), cancelled or failed (with the reason).
+pub const EXPORT_FINISHED_EVENT: &str = "export://finished";
 
 #[derive(serde::Serialize, Clone)]
 struct ProxyProgress {
@@ -40,6 +45,28 @@ impl AssetNotifier for EventNotifier {
         let _ = self.0.emit(PROXY_PROGRESS_EVENT, ProxyProgress { id, progress });
     }
 }
+
+/// Forwards export progress to the UI; flashes the taskbar button when an
+/// export finishes while the window is in the background.
+struct ExportEvents(AppHandle);
+
+impl ExportNotifier for ExportEvents {
+    fn progress(&self, p: &ExportProgress) {
+        let _ = self.0.emit(EXPORT_PROGRESS_EVENT, p);
+    }
+
+    fn finished(&self, f: &ExportFinished) {
+        if let Err(e) = self.0.emit(EXPORT_FINISHED_EVENT, f) {
+            eprintln!("[export] could not notify UI: {e}");
+        }
+        if let Some(w) = self.0.get_webview_window("main") {
+            if !w.is_focused().unwrap_or(true) {
+                let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+            }
+        }
+    }
+}
+
 
 /// 1 worker on 2-4 thread CPUs, 2 on larger ones. FFmpeg itself is multi-threaded.
 fn media_worker_count() -> usize {
@@ -70,7 +97,8 @@ fn init_state(app: &tauri::App) -> Result<AppState, Box<dyn std::error::Error>> 
         eprintln!("[proxy] {pending} preview proxy(ies) queued");
     }
     let render_dir = app.path().app_cache_dir()?.join("render");
-    Ok(AppState { db, importer, proxies, render_dir })
+    let exports = Arc::new(ExportService::new(app.path().app_cache_dir()?.join("export"), Arc::new(ExportEvents(app.handle().clone()))));
+    Ok(AppState { db, importer, proxies, render_dir, exports, destinations: Default::default() })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -93,7 +121,20 @@ pub fn run() {
             commands::project::save_project,
             commands::render::render_frame,
             commands::render::export_frame,
+            commands::export::choose_export_destination,
+            commands::export::start_export,
+            commands::export::cancel_export,
+            commands::export::reveal_export,
+            commands::export::export_capabilities,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running ClipForge Studio");
+        .build(tauri::generate_context!())
+        .expect("error while building ClipForge Studio")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Never leave FFmpeg running or a half-written file behind.
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.exports.shutdown(std::time::Duration::from_secs(5));
+                }
+            }
+        });
 }

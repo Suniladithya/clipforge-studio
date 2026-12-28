@@ -42,8 +42,8 @@ export interface LayerPlan {
   /** Gaussian sigma in layer pixels (0 = off). */
   blur: number;
   vignette: { amount: number; size: number };
-  /** Horizontal shift per band (fraction of layer width) and colour split (fraction of width). */
-  glitch: { bands: number[]; split: number } | null;
+  /** Strength, horizontal shift per band (fraction of layer width) and colour split (fraction of width). */
+  glitch: { amount: number; bands: number[]; split: number } | null;
   /** Visible part of the layer (wipe), fractions of the layer box. */
   visible: Rect01;
 }
@@ -81,5 +81,7 @@ export const FULL: Rect01 = { x0: 0, y0: 0, x1: 1, y1: 1 };
  */
 export function sourceFrameMiddle(time: number, frameRate: number | null | undefined): number {
   if (!frameRate || !Number.isFinite(frameRate) || frameRate <= 0) return time;
-  return (Math.floor(time * frameRate + 1e-6) + 0.5) / frameRate;
+  // The tolerance matches SOURCE_FRAME_EPSILON in the exporter (graph.rs), so a
+  // time on a frame boundary picks the same frame in preview and export.
+  return (Math.floor((time + 0.002) * frameRate) + 0.5) / frameRate;
 }

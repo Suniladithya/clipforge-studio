@@ -9,6 +9,7 @@
     "core:window:default",
     "core:window:allow-destroy",
     "dialog:allow-open",
+    "dialog:allow-ask",
     "allow-get-system-info",
     "allow-import-media",
     "allow-list-media",
@@ -18,6 +19,11 @@
     "allow-load-project",
     "allow-save-project",
     "allow-render-frame",
-    "allow-export-frame"
+    "allow-export-frame",
+    "allow-choose-export-destination",
+    "allow-start-export",
+    "allow-cancel-export",
+    "allow-reveal-export",
+    "allow-export-capabilities"
   ]
 }

@@ -1,3 +1,4 @@
+import { useExportStore } from "@/store/exportStore";
 import { memo, useEffect, useState } from "react";
 import { Button, IconButton } from "@/components/ui";
 import { cn } from "@/lib/cn";
@@ -81,10 +82,19 @@ export const TopBar = memo(function TopBar() {
         />
         <IconButton icon="layout" label="Reset panel layout" onClick={resetLayout} />
         <div className="mx-1 h-5 w-px bg-border" />
-        <Button variant="primary" icon="export" disabled title="Export arrives once FFmpeg rendering is implemented">
-          Export
-        </Button>
+        <ExportButton />
       </div>
     </header>
   );
 });
+
+/** Opens the export dialog; shows the percentage while an export runs. */
+function ExportButton() {
+  const openDialog = useExportStore((s) => s.openDialog);
+  const progress = useExportStore((s) => (s.job ? Math.floor(s.job.progress * 100) : null));
+  return (
+    <Button variant="primary" icon="export" onClick={openDialog} title="Export the timeline as an MP4 video">
+      {progress === null ? "Export" : `Exporting ${progress}%`}
+    </Button>
+  );
+}

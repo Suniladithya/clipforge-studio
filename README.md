@@ -3,11 +3,12 @@
 A local, offline desktop video editor for Windows 10/11, built with Tauri 2 (Rust) and React + TypeScript.
 Everything runs on your machine. Nothing is uploaded and there's no cloud processing.
 
-> **Status: phase 5, editing tools (v0.1.0).** The media library, the multitrack timeline, the preview monitor
-> and the editing tools are done: adjustments, crop/rotate/resize/flip, styled and animated text, effects,
-> transitions, per-clip audio, keyframes and speed ramps. All are non-destructive and undoable, drawn live by a
-> WebGL2 preview, and rendered identically by the FFmpeg final renderer (**Export frame** saves a PNG). Full video
-> export is **not implemented yet**. Its button is visibly disabled and says why.
+> **Status: phase 6, video export (v0.1.0).** The media library, the multitrack timeline, the preview monitor,
+> the editing tools and **MP4 export** are done. Editing covers adjustments, crop/rotate/resize/flip, styled and
+> animated text, effects, transitions, per-clip audio, keyframes and speed ramps. All edits are
+> non-destructive and undoable and are drawn live by a WebGL2 preview. **Export** renders the actual timeline
+> from the original files with FFmpeg (H.264 + AAC, 720p/1080p, 24–60 fps), matching the preview, with
+> progress, time left and cancel.
 
 ## What works today
 
@@ -41,6 +42,7 @@ Everything runs on your machine. Nothing is uploaded and there's no cloud proces
 | **Transitions** | Fade, dissolve, slide, zoom, wipe, at the start and end of any clip, with direction and length. Between adjacent clips the outgoing clip keeps playing. |
 | **Audio** | Volume 0–200% (keyframable), fade in/out, per-clip mute, trimming on the timeline, multiple audio tracks |
 | **Animation** | Keyframes on position, scale, rotation, opacity and every other value: ◇ next to each slider, plus a Keys tab to retime, re-value, ease or delete keys. Constant speed (0.1×–4×) and linear speed ramps. |
+| **Export video** | **Export** (top right) renders the whole timeline to MP4 from the original files: H.264 video, AAC audio, 720p or 1080p for any aspect ratio, 24/25/30/60 fps (or the project's), video bitrate (with a recommendation and size estimate), audio bitrate / sample rate / channels, x264 or Intel Quick Sync. Progress %, speed and time left, Cancel, keep editing while it runs, then "Show in folder". Missing media are listed first and export as an "offline" card. How it works: [docs/export-pipeline.md](docs/export-pipeline.md). |
 | **Export frame** | The camera button renders the frame under the playhead at full resolution from the original files (FFmpeg) and saves a PNG |
 
 ## Prerequisites (Windows)
@@ -93,23 +95,23 @@ src/                         React frontend (UI only: no direct disk, process or
   app/App.tsx                Composes the workspace regions; holds no logic
   components/ui/             Reusable primitives (Button, Panel, Splitter, SearchInput, Notice, Spinner…)
   components/layout/         EditorLayout: five resizable regions
-  features/<area>/           topbar, media-library, preview, inspector, timeline, status-bar
+  features/<area>/           topbar, media-library, preview, inspector, timeline, status-bar, export
   timeline/                  Timeline engine: data model, integer timebase, pure edit operations,
                              commands + undo history, snapping, (de)serialisation. No React. Unit-tested.
   playback/                  Preview engine: compositor (pure, tested), master clock, media element pool,
                              sync loop, Web Audio gain graph
   render/                    Frame evaluation (keyframes, speed, transitions → FramePlan; pure, tested),
-                             colour pipeline, text rasteriser, WebGL2 compositor, final-render requests
+                             colour pipeline, text rasteriser, WebGL2 compositor, export plan sampling
   effects/                   Effect registry: parameters, ranges and defaults of every effect
   store/                     Zustand stores: project (document + history + autosave), timeline (view:
                              zoom, playhead, drag preview), playback (transport + monitor prefs), media,
-                             selection, layout (persisted)
+                             selection, layout (persisted), export (job, progress, persisted settings)
   lib/tauri/                 commands.ts + events.ts: the only IPC boundary to Rust
   types/                     Shared domain types (mirror Rust structs)
 src-tauri/                   Rust backend
   src/lib.rs                 Builder, startup (DB, workers), command registration
   src/commands/              Thin #[tauri::command] handlers
-  src/services/              FFprobe/FFmpeg runners, media import pipeline, preview proxy queue, frame renderer
+  src/services/              FFprobe/FFmpeg runners, media import pipeline, preview proxy queue, export engine
   src/db/                    SQLite connection, migrations, queries
   src/models/                Data types shared by DB, services and commands
   capabilities/default.json  Permissions granted to the main window
@@ -121,13 +123,14 @@ File-by-file guides:
 - [docs/media-module.md](docs/media-module.md): the media module and its commands
 - [docs/timeline-engine.md](docs/timeline-engine.md): the timeline engine, timebase, edit rules, undo and shortcuts
 - [docs/playback-engine.md](docs/playback-engine.md): preview/playback architecture, proxies, sync, testing and performance limits
-- [docs/effects-and-animation.md](docs/effects-and-animation.md): editing tools, keyframes, speed, the shared colour pipeline, the final renderer and the parity tests
+- [docs/effects-and-animation.md](docs/effects-and-animation.md): editing tools, keyframes, speed, the shared colour pipeline and the parity tests
+- [docs/export-pipeline.md](docs/export-pipeline.md): the export engine (filter graphs, timing, audio, progress), measurements and known limitations
 
 ## Security model
 
 - **Least-privilege capabilities.** The main window gets `core:app`, `core:event` and `core:window` defaults,
   `core:window:allow-destroy` (so the window can finish saving before it closes), `dialog:allow-open` (the file
-  picker only), and one permission per app command. No `fs`, `shell` or HTTP access.
+  picker only), `dialog:allow-ask` (the "quit during export?" question), and one permission per app command. No `fs`, `shell` or HTTP access.
 - **Project documents are validated twice.** Rust checks size (16 MB cap), JSON shape and name before storing. The
   UI parses every field and checks the timeline invariants (no overlaps, frame-aligned, inside the source) before
   loading. A damaged document is never half-loaded.
@@ -138,10 +141,11 @@ File-by-file guides:
 - **Input validation in Rust.** Imported paths are checked for existence, type (folders are refused) and an
   extension allowlist, then canonicalised. FFmpeg/FFprobe run without a shell, with fixed program names, a hard
   timeout and capped output.
-- **Rendering takes ids, not paths.** `render_frame` and `export_frame` receive an evaluated frame: numbers, media
-  asset ids (Rust looks up the original file) and text as PNG bytes. Every number is validated before it enters
-  the FFmpeg filter graph. "Export frame" opens the save dialog from Rust, so the window still has no save-dialog
-  or file-system permission.
+- **Rendering takes ids, not paths.** `render_frame`, `export_frame` and `start_export` receive an evaluated
+  plan: numbers, media asset ids (Rust looks up the original file) and text as PNG bytes. Every number is
+  validated before it enters the FFmpeg filter graph. Save dialogs open from Rust. For video export the UI gets
+  back only a one-time token for the chosen file, so the window still has no save-dialog or file-system
+  permission and can't direct FFmpeg to write anywhere else.
 - **Strict CSP**, `freezePrototype` on, and `withGlobalTauri` off.
 
 ## Performance choices for modest hardware
@@ -171,4 +175,4 @@ File-by-file guides:
 2. ~~Timeline engine: tracks, clips, move/trim/split, snapping, undo/redo, autosave in SQLite~~ ✔
 3. ~~Preview playback using proxy media (includes rendering text clips)~~ ✔
 4. ~~Editing tools: adjustments, text, effects, transitions, audio, keyframes, speed; final frame renderer~~ ✔
-5. Export through FFmpeg with progress reporting
+5. ~~Export through FFmpeg with progress reporting~~ ✔

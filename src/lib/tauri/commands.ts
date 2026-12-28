@@ -4,7 +4,7 @@
  */
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { RenderFrameRequest } from "@/render/final";
+import type { ExportPlan } from "@/render/export";
 import type { ImportResult, MediaAsset } from "@/types/media";
 import { SUPPORTED_EXTENSIONS } from "@/types/media";
 import type { SystemInfo } from "@/types/system";
@@ -84,14 +84,55 @@ export function thumbnailUrl(path: string): string {
   return convertFileSrc(path);
 }
 
-// ---- Rendering --------------------------------------------------------------
+// ---- Rendering and export --------------------------------------------------
 
-/** Renders one frame from the original media (FFmpeg) and returns PNG bytes. */
-export function renderFrame(request: RenderFrameRequest): Promise<ArrayBuffer> {
-  return invoke<ArrayBuffer>("render_frame", { request });
+/** Renders frame `frame` of the plan from the original media (FFmpeg) and returns PNG bytes. */
+export function renderFrame(plan: ExportPlan, frame: number): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("render_frame", { plan, frame });
 }
 
 /** Asks where to save, then renders the frame there. Resolves to the path, or null if cancelled. */
-export function exportFrame(request: RenderFrameRequest, suggestedName: string): Promise<string | null> {
-  return invoke<string | null>("export_frame", { request, suggestedName });
+export function exportFrame(plan: ExportPlan, frame: number, suggestedName: string): Promise<string | null> {
+  return invoke<string | null>("export_frame", { plan, frame, suggestedName });
+}
+
+/** Output settings; resolution and frame rate travel in the plan. Must match ExportSettings in Rust. */
+export interface ExportSettings {
+  /** kbit/s */
+  videoBitrate: number;
+  /** kbit/s */
+  audioBitrate: number;
+  sampleRate: 44100 | 48000;
+  channels: 1 | 2;
+  encoder: "x264" | "qsv";
+  speed: "fast" | "balanced" | "quality";
+}
+
+export interface ExportDestination {
+  token: number;
+  path: string;
+  fileName: string;
+}
+
+/** Native save dialog for the MP4. The UI gets a token, never write access to a path. */
+export function chooseExportDestination(suggestedName: string): Promise<ExportDestination | null> {
+  return invoke<ExportDestination | null>("choose_export_destination", { suggestedName });
+}
+
+/** Starts the background export; resolves to the job id. Progress arrives as events. */
+export function startExport(token: number, plan: ExportPlan, settings: ExportSettings): Promise<number> {
+  return invoke<number>("start_export", { token, plan, settings });
+}
+
+export function cancelExport(jobId: number): Promise<boolean> {
+  return invoke<boolean>("cancel_export", { jobId });
+}
+
+/** Opens Explorer with the exported file selected. */
+export function revealExport(jobId: number): Promise<void> {
+  return invoke<void>("reveal_export", { jobId });
+}
+
+export function exportCapabilities(): Promise<{ qsv: boolean }> {
+  return invoke<{ qsv: boolean }>("export_capabilities");
 }

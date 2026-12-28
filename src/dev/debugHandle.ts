@@ -7,7 +7,8 @@ import { useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
 import * as effects from "@/effects/registry";
 import * as evaluate from "@/render/evaluate";
-import { buildRenderRequest } from "@/render/final";
+import { buildExportPlan, buildFramePlan } from "@/render/export";
+import { useExportStore } from "@/store/exportStore";
 import { renderFrame } from "@/lib/tauri/commands";
 import * as ops from "@/timeline/operations";
 import { validateProject } from "@/timeline/operations";
@@ -25,7 +26,9 @@ export function installDebugHandle(): void {
       ops,
       effects,
       evaluate,
-      buildRenderRequest,
+      buildFramePlan,
+      buildExportPlan,
+      exports: useExportStore,
       renderFrame,
       validateProject,
     },

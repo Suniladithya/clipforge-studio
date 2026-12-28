@@ -2,5 +2,6 @@
 
 pub mod media;
 pub mod project;
+pub mod export;
 pub mod render;
 pub mod system;

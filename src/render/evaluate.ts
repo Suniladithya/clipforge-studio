@@ -29,25 +29,29 @@ export interface EvalContext {
 const GLITCH_BANDS = 12;
 const GLITCH_RATE = 15; // pattern changes per second
 
-/** Deterministic hash → [0, 1). Integer maths so every implementation agrees. */
+/**
+ * Deterministic hash → [0, 1): the classic shader hash, fract(sin(x)·43758.5453).
+ * Written with only sin/floor so the FFmpeg export computes it per pixel with
+ * the same formula (src-tauri/src/services/export/graph.rs, `glitch`).
+ */
 export function hash01(a: number, b: number, c: number): number {
-  let h = Math.imul(a ^ 0x9e3779b1, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35) ^ Math.imul(c + 0x27d4eb2f, 0x165667b1);
-  h ^= h >>> 15;
-  h = Math.imul(h, 0x2c1b3c6d);
-  h ^= h >>> 12;
-  return (h >>> 0) / 4294967296;
+  const x = Math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453;
+  return x - Math.floor(x);
 }
 
-export function glitchAt(amount: number, t: number): { bands: number[]; split: number } | null {
+/** Pattern step at timeline time t (ticks); the epsilon keeps exact boundaries stable across implementations. */
+export const glitchStep = (t: number): number => Math.floor((t / TICKS_PER_SECOND) * GLITCH_RATE + 1e-6);
+
+export function glitchAt(amount: number, t: number): { amount: number; bands: number[]; split: number } | null {
   if (amount <= 0) return null;
-  const seed = Math.floor((t / TICKS_PER_SECOND) * GLITCH_RATE);
+  const seed = glitchStep(t);
   const bands: number[] = [];
   for (let i = 0; i < GLITCH_BANDS; i++) {
     const hit = hash01(seed, i, 2) < amount * 0.7;
     bands.push(hit ? (hash01(seed, i, 1) - 0.5) * 0.16 * amount : 0);
   }
   const split = 0.012 * amount * (hash01(seed, 99, 3) > 0.3 ? 1 : 0.3);
-  return { bands, split };
+  return { amount, bands, split };
 }
 
 interface Mods {

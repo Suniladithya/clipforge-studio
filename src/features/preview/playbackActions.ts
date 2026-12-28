@@ -1,7 +1,7 @@
 /** Transport actions shared by the buttons and keyboard shortcuts. */
 import { exportFrame } from "@/lib/tauri/commands";
 import { playbackRange } from "@/playback/compositor";
-import { buildRenderRequest } from "@/render/final";
+import { buildFramePlan } from "@/render/export";
 import { useMediaStore } from "@/store/mediaStore";
 import { usePlaybackStore } from "@/store/playbackStore";
 import { useProjectStore } from "@/store/projectStore";
@@ -38,7 +38,7 @@ export async function exportCurrentFrame(): Promise<string | null> {
   const project = useProjectStore.getState().project;
   const t = useTimelineStore.getState().playhead;
   const assets = new Map(useMediaStore.getState().assets.map((a) => [a.id, a]));
-  const request = await buildRenderRequest(project, t, assets);
+  const { plan, frame } = await buildFramePlan(project, t, assets);
   const name = `${project.name} ${formatTicksTimecode(t, project.settings.frameRate).replace(/:/g, "-")}`;
-  return exportFrame(request, name);
+  return exportFrame(plan, frame, name);
 }

@@ -36,18 +36,34 @@ impl ProcessOutput {
 /// Upper bound on captured output; protects memory against runaway tools.
 const MAX_CAPTURE: usize = 8 * 1024 * 1024;
 
-fn spawn(program: &str, args: &[OsString]) -> AppResult<Child> {
+/// How a child process is started.
+#[derive(Default, Clone, Copy)]
+pub struct SpawnOptions<'a> {
+    /// Working directory (default: the app's).
+    pub cwd: Option<&'a std::path::Path>,
+    /// Below-normal CPU priority, for long renders: the editor stays responsive.
+    pub low_priority: bool,
+}
+
+fn spawn(program: &str, args: &[OsString], opts: SpawnOptions) -> AppResult<Child> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(dir) = opts.cwd {
+        cmd.current_dir(dir);
+    }
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        cmd.creation_flags(CREATE_NO_WINDOW | if opts.low_priority { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     }
+    #[cfg(not(windows))]
+    let _ = opts.low_priority;
 
     cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -85,7 +101,7 @@ fn kill(child: &mut Child) {
 }
 
 pub fn run(program: &str, args: &[OsString], timeout: Duration) -> AppResult<ProcessOutput> {
-    let mut child = spawn(program, args)?;
+    let mut child = spawn(program, args, SpawnOptions::default())?;
     let out_thread = drain(child.stdout.take());
     let err_thread = drain(child.stderr.take());
 
@@ -119,9 +135,21 @@ pub fn run_streaming(
     args: &[OsString],
     timeout: Duration,
     cancel: &AtomicBool,
+    on_line: impl FnMut(&str),
+) -> AppResult<ProcessOutput> {
+    run_streaming_with(program, args, SpawnOptions::default(), timeout, cancel, on_line)
+}
+
+/// `run_streaming` with spawn options (working directory, priority).
+pub fn run_streaming_with(
+    program: &str,
+    args: &[OsString],
+    opts: SpawnOptions,
+    timeout: Duration,
+    cancel: &AtomicBool,
     mut on_line: impl FnMut(&str),
 ) -> AppResult<ProcessOutput> {
-    let mut child = spawn(program, args)?;
+    let mut child = spawn(program, args, opts)?;
     let err_thread = drain(child.stderr.take());
     let (tx, rx) = mpsc::channel::<String>();
     let stdout = child.stdout.take();

@@ -13,6 +13,11 @@ fn main() {
             "save_project",
             "render_frame",
             "export_frame",
+            "choose_export_destination",
+            "start_export",
+            "cancel_export",
+            "reveal_export",
+            "export_capabilities",
         ]),
     ))
     .expect("failed to run tauri-build");

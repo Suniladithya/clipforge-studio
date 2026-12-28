@@ -1,5 +1,8 @@
 import { EditorLayout } from "@/components/layout/EditorLayout";
 import { ContextMenuHost } from "@/components/ui";
+import { ExportDialog } from "@/features/export/ExportDialog";
+import { ExportStatus } from "@/features/export/ExportStatus";
+import { useExportBridge } from "@/features/export/useExportBridge";
 import { InspectorPanel } from "@/features/inspector/InspectorPanel";
 import { MediaLibraryPanel } from "@/features/media-library/MediaLibraryPanel";
 import { PreviewPanel } from "@/features/preview/PreviewPanel";
@@ -13,6 +16,7 @@ import { TopBar } from "@/features/topbar/TopBar";
 /** Composes the workspace. Each region owns its own state via Zustand stores. */
 export function App() {
   useProjectBridge();
+  useExportBridge();
   return (
     <>
       <EditorLayout
@@ -26,6 +30,8 @@ export function App() {
       <ProjectLoadNotice />
       <ContextMenuHost />
       <AssetDragGhost />
+      <ExportDialog />
+      <ExportStatus />
     </>
   );
 }

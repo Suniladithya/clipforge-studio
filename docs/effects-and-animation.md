@@ -16,9 +16,9 @@ test checks that they produce the same pixels.
             ▼  FramePlan: flat list of layers, numbers only (src/render/plan.ts)
    ┌────────┴──────────────────────────┐
    ▼                                   ▼
- WebGL2 preview                      final renderer (Rust)
- src/render/webgl.ts                 src-tauri/src/services/render.rs
- proxies, every frame                originals, one FFmpeg filter graph → PNG
+ WebGL2 preview                      export engine (Rust + FFmpeg)
+ src/render/webgl.ts                 src-tauri/src/services/export/
+ proxies, every frame                originals, sampled per output frame → MP4 or PNG
 ```
 
 ## Where things live
@@ -36,11 +36,11 @@ test checks that they produce the same pixels.
 | `src/render/evaluate.ts` | Project + time → `FramePlan`. Transitions, text animation, glitch pattern, audio gain. |
 | `src/render/text.ts` | Text rasteriser (2D canvas), shared by preview and final render |
 | `src/render/webgl.ts` | WebGL2 compositor |
-| `src/render/final.ts` | Builds the `render_frame` request (same evaluator, full output size, text as PNG) |
+| `src/render/export.ts` | Samples the evaluator into an export plan, for one frame (`render_frame`) or the whole timeline (see [export-pipeline.md](export-pipeline.md)) |
 | `src/playback/audioGraph.ts` | Web Audio: element → GainNode (0–200%) → analyser → speakers |
 | `src/features/inspector/controls/` | Reusable controls: `ParamControl` (any keyframable value), `EffectCard`, transition, audio, speed and text sections, `KeyframeEditor` |
-| `src-tauri/src/models/render.rs` | The request type and its validation |
-| `src-tauri/src/services/render.rs` | FFmpeg graph builder and runner |
+| `src-tauri/src/models/export.rs` | The export plan and settings, and their validation |
+| `src-tauri/src/services/export/` | FFmpeg graph builder, expressions, job runner |
 | `src-tauri/src/commands/render.rs` | `render_frame` (PNG bytes) and `export_frame` (native save dialog, then write) |
 
 ## The tools
@@ -88,7 +88,7 @@ stage 2 (3×3 matrix):   rgb' = clamp(M · rgb),  M = [colour effects in list or
                         (Rec. 709 luma for saturation and grayscale; the classic sepia matrix)
 ```
 
-| Step | Preview (GLSL, `webgl.ts`) | Final (FFmpeg, `render.rs`) |
+| Step | Preview (GLSL, `webgl.ts`) | Export (FFmpeg, `export/graph.rs`) |
 |---|---|---|
 | crop, flip | texture rectangle (swapped for flips) | `crop`, `hflip`, `vflip` |
 | resize | bilinear sampling at the layer's output size | `scale=…:flags=bilinear` |
@@ -97,22 +97,23 @@ stage 2 (3×3 matrix):   rgb' = clamp(M · rgb),  M = [colour effects in list or
 | sharpen | 3×3 kernel pass (centre 1+4a, edges −a) | `convolution` with the same kernel (integers ×1000) |
 | blur | separable Gaussian (σ = radius/2 at 1080p, scaled) | `gblur` |
 | glitch, vignette, wipe mask | composite shader | one `geq` with the same pixel-centre maths |
-| rotation, position | quad corners | `rotate` (transparent fill) + `overlay` at the centre |
+| rotation, position | quad corners | `rotate` (transparent fill) + `overlay` at the centre; `perspective` on the four corners when the size animates |
 | opacity | multiply | `colorchannelmixer=aa` |
 
-The glitch pattern is computed once in TypeScript (`glitchAt`, an integer hash, 15 changes per second) and sent
-to both renderers as numbers, so neither needs to reproduce the hash.
+The glitch pattern (15 changes per second, 12 bands) comes from one small hash,
+`fract(sin(a·12.9898 + b·78.233 + c·37.719)·43758.5453)`. TypeScript evaluates it for the preview
+(`glitchAt`), and the export evaluates the same formula per pixel in `geq`, so only the glitch amount needs to
+travel as a series.
 
-**Video frame choice.** Paused, the preview shows the source frame under the middle of the timeline frame. Both
-renderers target the *middle* of that source frame (`sourceFrameMiddle`). The browser shows the frame containing
-that time. FFmpeg's `-ss` would otherwise return the first frame *after* it, so Rust seeks to that frame's start
-minus a quarter frame. Neither side can then land on a neighbouring frame at a boundary.
+**Video frame choice.** Paused, the preview shows the source frame under the middle of the timeline frame
+(`sourceFrameMiddle`). The export picks the same frame by stamping each decoded frame with the output frame at
+which it starts to show. See [export-pipeline.md](export-pipeline.md#the-ffmpeg-graph).
 
 ## Final renderer and "Export frame"
 
 The camera button in the transport bar renders the frame under the playhead at full output resolution, from the
-**original** files, and saves a PNG where you choose. This is the same renderer that full export (next phase)
-will drive frame by frame.
+**original** files, and saves a PNG where you choose. It uses the export engine on a few frames of plan (the
+frame plus the 6 before it), so a single frame goes through the same graph as a full export.
 
 - The UI sends the evaluated plan: numbers, asset **ids** (Rust looks up the original path in the database; the
   UI never sends a media path) and, for text, PNG bytes from the shared rasteriser.
@@ -128,8 +129,9 @@ will drive frame by frame.
   enable, parameters), transitions fitting the clip, audio fade clamping, text style clamping, schema v2
   round-trip, v1 → v2 upgrade, validation. The evaluator: fit, transforms, crop, blur scaling, zoom, every
   transition type, text animation, audio gain (volume, fades, clip/track mute), ramp rate, glitch determinism.
-- **Unit (Rust):** stage order in the graph, number formatting (never exponent notation), request validation, seek
-  maths, and a real FFmpeg render of a solid colour checked against the reference colour formula (±2/255).
+- **Unit (Rust):** stage order in the graph, number formatting (never exponent notation), plan validation, and a
+  real FFmpeg render of a solid colour checked against the reference colour formula (±2/255). Export tests are
+  listed in [export-pipeline.md](export-pipeline.md#tests).
 - **End to end (running app, WebView2 over the debug port):**
   - Parity, 18 checks: for each case the frame is drawn by WebGL, rendered by `render_frame` at the same size,
     and 77 grid points are compared. Cases: plain, all six adjustments, grayscale+sepia, crop+flips,

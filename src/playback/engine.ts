@@ -24,6 +24,7 @@ import { selectedClipIds, useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
 import { evaluateFrame } from "@/render/evaluate";
 import { type FramePlan, type LayerPlan, sourceFrameMiddle } from "@/render/plan";
+import { drawPlaceholder, OFFLINE_LABEL } from "@/render/placeholder";
 import { measureText, rasterizeText } from "@/render/text";
 import { GlRenderer, type LayerSource } from "@/render/webgl";
 import type { MediaClip, Project } from "@/timeline/model";
@@ -595,28 +596,14 @@ export class PlaybackEngine {
     const progress = useMediaStore.getState().proxyProgress[assetId];
     const label =
       state === "offline"
-        ? "Media offline"
+        ? OFFLINE_LABEL
         : state === "unavailable"
           ? "Preview unavailable"
           : `Preparing preview${progress !== undefined ? ` ${Math.round(progress * 100)}%` : "…"}`;
     const key = `ph:${assetId}:${label}`;
     let canvas = this.placeholderCache.get(key);
     if (!canvas) {
-      const w = 640;
-      const h = Math.max(1, Math.round(asset?.width && asset.height ? (w * asset.height) / asset.width : (w * 9) / 16));
-      canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.fillStyle = "#16181d";
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = state === "preparing" ? "#9aa0ab" : "#e5a54b";
-        ctx.font = `500 ${Math.round(Math.min(w, h) / 12)}px system-ui, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(label, w / 2, h / 2);
-      }
+      canvas = drawPlaceholder(label, state === "preparing", asset?.width && asset.height ? asset.width / asset.height : null);
       this.placeholderCache.set(key, canvas);
       if (this.placeholderCache.size > 16) this.placeholderCache.delete(this.placeholderCache.keys().next().value as string);
     }

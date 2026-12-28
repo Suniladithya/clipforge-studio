@@ -1,5 +1,6 @@
 export { Button } from "./Button";
 export { ContextMenuHost, openContextMenu, type MenuItem } from "./ContextMenu";
+export { Dialog } from "./Dialog";
 export { EmptyState } from "./EmptyState";
 export { Field, Readout } from "./Field";
 export { Icon, type IconName } from "./Icon";

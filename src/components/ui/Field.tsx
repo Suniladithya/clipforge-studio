@@ -4,7 +4,7 @@ interface FieldProps {
   label: string;
   /** Receives the generated id so the control can be linked to its label. */
   children: (id: string) => ReactNode;
-  hint?: string;
+  hint?: string | undefined;
 }
 
 /** Label + control row used throughout the inspector. */
