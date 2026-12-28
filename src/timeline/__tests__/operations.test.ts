@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { type MediaClip, type TextClip, clipEnd, sourceOut } from "../model";
+import { type MediaClip, type TextClip, clipEnd } from "../model";
+import { sourceOut } from "../speed";
+import { valueAt } from "../animation";
 import {
   addClip,
   addTrack,
@@ -147,23 +149,29 @@ describe("splitClips", () => {
     expect(splitClips(base, ["a"], S(4)).project).toBe(base);
   });
 
-  it("splits keyframes and keeps transitions on the outer edges", () => {
+  it("splits keyframes (animation unchanged on both sides) and keeps transitions on the outer edges", () => {
+    const radius = { value: 0, keyframes: [
+      { time: S(1), value: 0, easing: "linear" as const },
+      { time: S(3), value: 20, easing: "linear" as const },
+    ] };
     const c = {
       ...videoClip("a", "V1", 0, 4),
-      effects: [{ id: "e", type: "opacity" as const, enabled: true, params: { value: { value: 1, keyframes: [
-        { time: S(1), value: 0, easing: "linear" as const },
-        { time: S(3), value: 1, easing: "linear" as const },
-      ] } } }],
-      transitionIn: { id: "ti", type: "crossfade" as const, duration: S(0.5) },
-      transitionOut: { id: "to", type: "dipToBlack" as const, duration: S(0.5) },
+      effects: [{ id: "e", type: "blur" as const, enabled: true, params: { radius } }],
+      transitionIn: { id: "ti", type: "dissolve" as const, duration: S(0.5), direction: "left" as const },
+      transitionOut: { id: "to", type: "fade" as const, duration: S(0.5), direction: "left" as const },
     };
     const { project: p, created } = splitClips(withClips(project(), c), ["a"], S(2), seqIds());
     const left = p.clips.a!;
     const right = p.clips[created[0]!]!;
-    expect(left.effects[0]!.params.value!.keyframes.map((k) => k.time)).toEqual([S(1)]);
-    expect(right.effects[0]!.params.value!.keyframes.map((k) => k.time)).toEqual([S(1)]); // 3 s - 2 s
+    const lk = left.effects[0]!.params.radius!;
+    const rk = right.effects[0]!.params.radius!;
+    expect(lk.keyframes.map((k) => [k.time, k.value])).toEqual([[S(1), 0], [S(2), 10]]); // boundary key at the cut
+    expect(rk.keyframes.map((k) => [k.time, k.value])).toEqual([[0, 10], [S(1), 20]]);
+    for (const t of [0, 0.5, 1.5, 1.99]) expect(valueAt(lk, S(t))).toBeCloseTo(valueAt(radius, S(t)));
+    for (const t of [0, 0.5, 1, 2]) expect(valueAt(rk, S(t))).toBeCloseTo(valueAt(radius, S(t + 2)));
     expect([left.transitionIn?.id, left.transitionOut]).toEqual(["ti", null]);
     expect([right.transitionIn, right.transitionOut?.id]).toEqual([null, "to"]);
+    expectValid(p);
   });
 });
 

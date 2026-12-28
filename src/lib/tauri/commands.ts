@@ -4,6 +4,7 @@
  */
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import type { RenderFrameRequest } from "@/render/final";
 import type { ImportResult, MediaAsset } from "@/types/media";
 import { SUPPORTED_EXTENSIONS } from "@/types/media";
 import type { SystemInfo } from "@/types/system";
@@ -81,4 +82,16 @@ export async function pickMediaFiles(): Promise<string[]> {
 /** URL for a thumbnail inside the app's thumbnails folder (asset protocol). */
 export function thumbnailUrl(path: string): string {
   return convertFileSrc(path);
+}
+
+// ---- Rendering --------------------------------------------------------------
+
+/** Renders one frame from the original media (FFmpeg) and returns PNG bytes. */
+export function renderFrame(request: RenderFrameRequest): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("render_frame", { request });
+}
+
+/** Asks where to save, then renders the frame there. Resolves to the path, or null if cancelled. */
+export function exportFrame(request: RenderFrameRequest, suggestedName: string): Promise<string | null> {
+  return invoke<string | null>("export_frame", { request, suggestedName });
 }

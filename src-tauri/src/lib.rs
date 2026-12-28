@@ -69,7 +69,8 @@ fn init_state(app: &tauri::App) -> Result<AppState, Box<dyn std::error::Error>> 
     if pending > 0 {
         eprintln!("[proxy] {pending} preview proxy(ies) queued");
     }
-    Ok(AppState { db, importer, proxies })
+    let render_dir = app.path().app_cache_dir()?.join("render");
+    Ok(AppState { db, importer, proxies, render_dir })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -90,6 +91,8 @@ pub fn run() {
             commands::media::retry_proxy,
             commands::project::load_project,
             commands::project::save_project,
+            commands::render::render_frame,
+            commands::render::export_frame,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipForge Studio");

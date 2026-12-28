@@ -7,13 +7,20 @@
  *  - all times are non-negative integer ticks aligned to the project frame grid
  *  - clips are at least one frame long
  *  - clips on the same track never overlap (overlapping edits overwrite, as in an NLE)
- *  - media clips stay inside their source: 0 <= sourceIn, sourceIn + duration <= sourceDuration
+ *  - media clips stay inside their source: 0 <= sourceIn, sourceIn + ∫speed <= sourceDuration
+ *  - keyframes lie inside their clip; transitions and audio fades fit inside the clip
  *  - clips only live on tracks that accept their kind
  */
 import {
   type AspectRatio,
   type Clip,
+  type AnimatedValue,
+  type AudioSettings,
+  type ClipParam,
+  type EasingCurve,
   type Effect,
+  type Transition,
+  type Crop,
   type FrameRate,
   type MediaAsset,
   type MediaClip,
@@ -28,6 +35,9 @@ import {
   isMediaClip,
   trackAccepts,
 } from "./model";
+import { keyframeIndexAt, scaleAnimated, setValueAt, shiftAnimated, valueAt, withKeyframe, withoutKeyframe } from "./animation";
+import { CLIP_PARAMS, clampParam } from "./params";
+import { SPEED_LIMITS, maxDurationInSource, sourceOffset, sourceSpan } from "./speed";
 import { floorToFrame, secondsToTicks, snapToFrame, ticksPerFrame } from "./time";
 
 export type IdFactory = () => string;
@@ -36,7 +46,39 @@ export const newId: IdFactory = () => crypto.randomUUID();
 export const DEFAULT_TRACK_HEIGHT: Record<TrackKind, number> = { video: 64, audio: 48 };
 export const TRACK_HEIGHT_LIMITS = { min: 32, max: 160 } as const;
 export const DEFAULT_STILL_SECONDS = 5;
-export const DEFAULT_TEXT_STYLE: TextStyle = { content: "Title", fontSize: 64, color: "#ffffff", bold: true };
+export const DEFAULT_TEXT_STYLE: TextStyle = {
+  content: "Title",
+  fontFamily: "Segoe UI",
+  fontSize: 64,
+  color: "#ffffff",
+  bold: true,
+  italic: false,
+  align: "center",
+  background: null,
+  outlineColor: "#000000",
+  outlineWidth: 0,
+  shadowColor: "#000000b3",
+  shadowBlur: 0,
+  shadowX: 0,
+  shadowY: 0,
+  animIn: { type: "none", duration: 300 },
+  animOut: { type: "none", duration: 300 },
+};
+export const NO_CROP: Crop = { left: 0, top: 0, right: 0, bottom: 0 };
+export const TEXT_SIZE_LIMITS = { min: 8, max: 400 } as const;
+
+/** Fields every new clip starts with (nothing applied). */
+export function clipDefaults() {
+  return {
+    params: {},
+    crop: NO_CROP,
+    flipH: false,
+    flipV: false,
+    effects: [],
+    transitionIn: null,
+    transitionOut: null,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Construction
@@ -99,9 +141,8 @@ export function createMediaClip(
     assetId: asset.id,
     sourceIn: 0,
     sourceDuration,
-    effects: [],
-    transitionIn: null,
-    transitionOut: null,
+    audio: { fadeIn: 0, fadeOut: 0, muted: false },
+    ...clipDefaults(),
   };
 }
 
@@ -121,9 +162,7 @@ export function createTextClip(
     start: Math.max(0, snapToFrame(start, fps)),
     duration: secondsToTicks(DEFAULT_STILL_SECONDS),
     text,
-    effects: [],
-    transitionIn: null,
-    transitionOut: null,
+    ...clipDefaults(),
   };
 }
 
@@ -179,43 +218,87 @@ function withClips(p: Project, clips: Record<string, Clip>): Project {
   return { ...p, clips };
 }
 
-function shiftEffects(effects: Effect[], offset: number, duration: number): Effect[] {
-  if (offset === 0 && effects.every((e) => Object.values(e.params).every((v) => v.keyframes.every((k) => k.time <= duration)))) {
-    return effects;
+function mapParams(
+  params: Partial<Record<ClipParam, AnimatedValue>>,
+  fn: (av: AnimatedValue) => AnimatedValue,
+): Partial<Record<ClipParam, AnimatedValue>> {
+  let changed = false;
+  const out: Partial<Record<ClipParam, AnimatedValue>> = {};
+  for (const [k, v] of Object.entries(params) as [ClipParam, AnimatedValue][]) {
+    const n = fn(v);
+    if (n !== v) changed = true;
+    out[k] = n;
   }
-  return effects.map((e) => ({
-    ...e,
-    params: Object.fromEntries(
-      Object.entries(e.params).map(([name, v]) => [
-        name,
-        {
-          ...v,
-          keyframes: v.keyframes
-            .map((k) => ({ ...k, time: k.time - offset }))
-            .filter((k) => k.time >= 0 && k.time <= duration),
-        },
-      ]),
-    ),
-  }));
+  return changed ? out : params;
+}
+
+function mapEffects(effects: Effect[], fn: (av: AnimatedValue) => AnimatedValue): Effect[] {
+  let changed = false;
+  const out = effects.map((e) => {
+    const params: Record<string, AnimatedValue> = {};
+    let local = false;
+    for (const [k, v] of Object.entries(e.params)) {
+      const n = fn(v);
+      if (n !== v) local = true;
+      params[k] = n;
+    }
+    if (!local) return e;
+    changed = true;
+    return { ...e, params };
+  });
+  return changed ? out : effects;
+}
+
+/** Applies `fn` to every animated value of a clip (built-in params and effects). */
+function mapAnimation<C extends Clip>(c: C, fn: (av: AnimatedValue) => AnimatedValue): C {
+  const params = mapParams(c.params, fn);
+  const effects = mapEffects(c.effects, fn);
+  return params === c.params && effects === c.effects ? c : { ...c, params, effects };
+}
+
+/** Transitions, audio fades and text animations must fit inside the clip. */
+function fitEdges<C extends Clip>(c: C): C {
+  let next: Clip = c;
+  const d = c.duration;
+  const tin = c.transitionIn;
+  const tout = c.transitionOut;
+  if (tin && tin.duration > d) next = { ...next, transitionIn: { ...tin, duration: d } };
+  if (tout && tout.duration + (next.transitionIn?.duration ?? 0) > d) {
+    const room = d - (next.transitionIn?.duration ?? 0);
+    next = { ...next, transitionOut: room > 0 ? { ...tout, duration: room } : null };
+  }
+  if (isMediaClip(next) && (next.audio.fadeIn + next.audio.fadeOut > d)) {
+    const fadeIn = Math.min(next.audio.fadeIn, d);
+    next = { ...next, audio: { ...next.audio, fadeIn, fadeOut: Math.min(next.audio.fadeOut, d - fadeIn) } };
+  }
+  return next as C;
 }
 
 /**
- * The part [from, to) of a clip, as its own clip: source in point and
- * keyframes are shifted, and transitions only stay on edges that survive.
+ * The part [from, to) of a clip, as its own clip: the source in point follows
+ * the speed curve, keyframes are shifted (with boundary keys so the visible
+ * animation is unchanged), and transitions/fades only stay on edges that survive.
  */
 export function sliceClip(c: Clip, from: number, to: number, id: string): Clip {
+  const keepIn = from === c.start;
+  const keepOut = to === clipEnd(c);
+  let next = reframe(c, from, to);
+  next = { ...next, id, transitionIn: keepIn ? next.transitionIn : null, transitionOut: keepOut ? next.transitionOut : null };
+  if (isMediaClip(next)) {
+    next = { ...next, audio: { ...next.audio, fadeIn: keepIn ? next.audio.fadeIn : 0, fadeOut: keepOut ? next.audio.fadeOut : 0 } };
+  }
+  return fitEdges(next);
+}
+
+/** Re-bases a clip onto [from, to) of its own timeline (narrower or wider). */
+function reframe(c: Clip, from: number, to: number): Clip {
   const offset = from - c.start;
   const duration = to - from;
-  const base = {
-    ...c,
-    id,
-    start: from,
-    duration,
-    effects: shiftEffects(c.effects, offset, duration),
-    transitionIn: from === c.start ? c.transitionIn : null,
-    transitionOut: to === clipEnd(c) ? c.transitionOut : null,
-  };
-  return isMediaClip(c) ? { ...base, sourceIn: c.sourceDuration === null ? 0 : c.sourceIn + offset } as MediaClip : (base as TextClip);
+  const animated = mapAnimation(c, (av) => shiftAnimated(av, offset, duration));
+  const base = { ...animated, start: from, duration };
+  if (!isMediaClip(c)) return base as TextClip;
+  const sourceIn = c.sourceDuration === null ? 0 : Math.max(0, c.sourceIn + Math.round(sourceOffset(c, offset)));
+  return { ...(base as MediaClip), sourceIn };
 }
 
 /**
@@ -354,7 +437,11 @@ export function trimClip(p: Project, clipId: string, edge: "start" | "end", to: 
 
   if (edge === "start") {
     const prevEnd = Math.max(0, ...others.filter((o) => clipEnd(o) <= c.start).map(clipEnd));
-    const sourceLimit = media && media.sourceDuration !== null ? c.start - media.sourceIn : 0;
+    // Extending left plays the source before sourceIn at the starting speed.
+    const sourceLimit =
+      media && media.sourceDuration !== null && media.kind !== "image"
+        ? c.start - floorToFrame(media.sourceIn / sourceOffset(media, 1), fps)
+        : 0;
     const lower = Math.max(prevEnd, sourceLimit, 0);
     const upper = end - minDur;
     const newStart = Math.min(Math.max(target, lower), upper);
@@ -363,10 +450,7 @@ export function trimClip(p: Project, clipId: string, edge: "start" | "end", to: 
   }
 
   const nextStart = Math.min(Infinity, ...others.filter((o) => o.start >= end).map((o) => o.start));
-  const sourceLimit =
-    media && media.sourceDuration !== null
-      ? floorToFrame(c.start + media.sourceDuration - media.sourceIn, fps)
-      : Infinity;
+  const sourceLimit = media ? c.start + floorToFrame(Math.floor(maxDurationInSource(media) + 1e-6), fps) : Infinity;
   const upper = Math.min(nextStart, sourceLimit);
   const lower = c.start + minDur;
   const newEnd = Math.max(Math.min(target, upper), lower);
@@ -376,10 +460,7 @@ export function trimClip(p: Project, clipId: string, edge: "start" | "end", to: 
 
 /** Like sliceClip but also allows *extending* past the current edges (trim outwards). */
 function sliceClipEdges(c: Clip, from: number, to: number): Clip {
-  const offset = from - c.start;
-  const duration = to - from;
-  const base = { ...c, start: from, duration, effects: shiftEffects(c.effects, offset, duration) };
-  return isMediaClip(c) ? ({ ...base, sourceIn: c.sourceDuration === null ? 0 : c.sourceIn + offset } as MediaClip) : (base as TextClip);
+  return fitEdges(reframe(c, from, to));
 }
 
 /**
@@ -459,7 +540,16 @@ export function updateText(p: Project, clipId: string, patch: Partial<TextStyle>
   const c = p.clips[clipId];
   if (!isEditable(p, c) || c.kind !== "text") return p;
   const text = { ...c.text, ...patch };
-  if (patch.fontSize !== undefined) text.fontSize = Math.min(400, Math.max(8, Math.round(patch.fontSize)));
+  if (patch.fontSize !== undefined) {
+    text.fontSize = Math.min(TEXT_SIZE_LIMITS.max, Math.max(TEXT_SIZE_LIMITS.min, Math.round(patch.fontSize)));
+  }
+  text.outlineWidth = Math.min(40, Math.max(0, text.outlineWidth));
+  text.shadowBlur = Math.min(100, Math.max(0, text.shadowBlur));
+  text.shadowX = Math.min(200, Math.max(-200, text.shadowX));
+  text.shadowY = Math.min(200, Math.max(-200, text.shadowY));
+  const half = Math.floor(c.duration / 2);
+  text.animIn = { ...text.animIn, duration: Math.min(half, Math.max(0, Math.round(text.animIn.duration))) };
+  text.animOut = { ...text.animOut, duration: Math.min(half, Math.max(0, Math.round(text.animOut.duration))) };
   const name = text.content.trim() || "Text";
   return withClips(p, { ...p.clips, [c.id]: { ...c, text, name } });
 }
@@ -532,18 +622,299 @@ export function setFrameRate(p: Project, frameRate: FrameRate): Project {
     for (const c of clipsOnTrack(p, track.id)) {
       const start = Math.max(prevEnd, snapToFrame(c.start, frameRate));
       let end = Math.max(start + tpf, snapToFrame(clipEnd(c), frameRate));
-      if (isMediaClip(c) && c.sourceDuration !== null) {
-        const sourceIn = Math.max(0, c.sourceIn + (start - c.start));
-        end = Math.min(end, start + floorToFrame(c.sourceDuration - sourceIn, frameRate));
+      let next = reframe(c, start, end);
+      if (isMediaClip(next) && next.sourceDuration !== null) {
+        end = Math.min(end, start + floorToFrame(Math.floor(maxDurationInSource(next) + 1e-6), frameRate));
         if (end - start < tpf) continue; // can't fit a frame any more
-        clips[c.id] = { ...c, start, duration: end - start, sourceIn };
-      } else {
-        clips[c.id] = { ...c, start, duration: end - start };
+        next = reframe(next, start, end);
       }
+      clips[c.id] = fitEdges(next);
       prevEnd = end;
     }
   }
   return { ...p, settings: { ...p.settings, frameRate }, clips };
+}
+
+// ---------------------------------------------------------------------------
+// Clip properties, keyframes, effects, transitions, audio, speed
+
+/** Which animated value an edit addresses: a built-in parameter or an effect parameter. */
+export type ParamTarget = { param: ClipParam } | { effectId: string; param: string };
+
+const isEffectTarget = (t: ParamTarget): t is { effectId: string; param: string } => "effectId" in t;
+
+export function getAnimated(c: Clip, target: ParamTarget): AnimatedValue {
+  if (isEffectTarget(target)) {
+    const e = c.effects.find((x) => x.id === target.effectId);
+    return e?.params[target.param] ?? { value: 0, keyframes: [] };
+  }
+  return c.params[target.param] ?? { value: CLIP_PARAMS[target.param].default, keyframes: [] };
+}
+
+function putAnimated(c: Clip, target: ParamTarget, av: AnimatedValue): Clip {
+  if (isEffectTarget(target)) {
+    return {
+      ...c,
+      effects: c.effects.map((e) => (e.id === target.effectId ? { ...e, params: { ...e.params, [target.param]: av } } : e)),
+    };
+  }
+  return { ...c, params: { ...c.params, [target.param]: av } };
+}
+
+function hasTarget(c: Clip, target: ParamTarget): boolean {
+  if (!isEffectTarget(target)) return target.param !== "speed" || (isMediaClip(c) && c.kind !== "image");
+  return c.effects.some((e) => e.id === target.effectId && target.param in e.params);
+}
+
+function updateClips(p: Project, clipIds: Iterable<string>, fn: (c: Clip) => Clip): Project {
+  let clips: Record<string, Clip> | null = null;
+  for (const id of editableIds(p, clipIds)) {
+    const c = p.clips[id] as Clip;
+    const next = fn(c);
+    if (next === c) continue;
+    clips ??= { ...p.clips };
+    clips[id] = next;
+  }
+  return clips ? withClips(p, clips) : p;
+}
+
+/** Half a frame: keyframe hit tolerance. */
+const tolerance = (p: Project) => ticksPerFrame(p.settings.frameRate) / 2;
+
+/** Clip-relative time for a project time, clamped into the clip and snapped to its frames. */
+export function clipTime(p: Project, c: Clip, t: number): number {
+  return Math.min(c.duration, Math.max(0, snapToFrame(t, p.settings.frameRate) - c.start));
+}
+
+/**
+ * Sets a parameter. On an animated value this sets (or adds) the keyframe at
+ * project time `t`, as in other editors; otherwise it sets the constant value.
+ */
+export function setParam(p: Project, clipIds: Iterable<string>, target: ParamTarget, value: number, t: number): Project {
+  if (!isEffectTarget(target) && target.param === "speed") {
+    let next = p;
+    for (const id of editableIds(p, clipIds)) next = setSpeed(next, id, value);
+    return next;
+  }
+  const v = isEffectTarget(target) ? value : clampParam(target.param, value);
+  return updateClips(p, clipIds, (c) => {
+    if (!hasTarget(c, target)) return c;
+    const av = getAnimated(c, target);
+    const next = setValueAt(av, clipTime(p, c, t), v, tolerance(p));
+    return next === av ? c : putAnimated(c, target, next);
+  });
+}
+
+/** Adds a keyframe at `t` holding the current value, or removes the keyframe there. */
+export function toggleKeyframe(p: Project, clipId: string, target: ParamTarget, t: number): Project {
+  return updateClips(p, [clipId], (c) => {
+    if (!hasTarget(c, target)) return c;
+    const av = getAnimated(c, target);
+    const u = clipTime(p, c, t);
+    const i = keyframeIndexAt(av, u, tolerance(p));
+    return putAnimated(c, target, i >= 0 ? withoutKeyframe(av, i, u) : withKeyframe(av, { time: u, value: valueAt(av, u), easing: "linear" }));
+  });
+}
+
+export function setKeyframeEasing(p: Project, clipId: string, target: ParamTarget, index: number, easing: EasingCurve): Project {
+  return updateClips(p, [clipId], (c) => {
+    const av = getAnimated(c, target);
+    const k = av.keyframes[index];
+    if (!k || k.easing === easing) return c;
+    return putAnimated(c, target, { ...av, keyframes: av.keyframes.map((x, i) => (i === index ? { ...x, easing } : x)) });
+  });
+}
+
+/** Moves a keyframe to clip-relative time `u` (frame-snapped, never onto a neighbour). */
+export function moveKeyframe(p: Project, clipId: string, target: ParamTarget, index: number, u: number): Project {
+  return updateClips(p, [clipId], (c) => {
+    const av = getAnimated(c, target);
+    const k = av.keyframes[index];
+    if (!k) return c;
+    const time = Math.min(c.duration, Math.max(0, snapToFrame(u, p.settings.frameRate)));
+    if (time === k.time || av.keyframes.some((x, i) => i !== index && x.time === time)) return c;
+    const keyframes = av.keyframes.map((x, i) => (i === index ? { ...x, time } : x)).sort((a, b) => a.time - b.time);
+    return putAnimated(c, target, { ...av, keyframes });
+  });
+}
+
+export function setKeyframeValue(p: Project, clipId: string, target: ParamTarget, index: number, value: number): Project {
+  const v = isEffectTarget(target) ? value : clampParam(target.param, value);
+  return updateClips(p, [clipId], (c) => {
+    const av = getAnimated(c, target);
+    const k = av.keyframes[index];
+    if (!k || k.value === v) return c;
+    return putAnimated(c, target, { ...av, keyframes: av.keyframes.map((x, i) => (i === index ? { ...x, value: v } : x)) });
+  });
+}
+
+export function removeKeyframe(p: Project, clipId: string, target: ParamTarget, index: number): Project {
+  return updateClips(p, [clipId], (c) => {
+    const av = getAnimated(c, target);
+    const k = av.keyframes[index];
+    return k ? putAnimated(c, target, withoutKeyframe(av, index, k.time)) : c;
+  });
+}
+
+/** Removes all keyframes, keeping the value the curve had at project time `t`. */
+export function clearKeyframes(p: Project, clipId: string, target: ParamTarget, t: number): Project {
+  return updateClips(p, [clipId], (c) => {
+    const av = getAnimated(c, target);
+    if (av.keyframes.length === 0) return c;
+    const next = { value: valueAt(av, clipTime(p, c, t)), keyframes: [] };
+    if (!isEffectTarget(target) && target.param === "speed") return applySpeedCurve(p, c, next);
+    return putAnimated(c, target, next);
+  });
+}
+
+export interface ClipPatch {
+  crop?: Crop;
+  flipH?: boolean;
+  flipV?: boolean;
+}
+
+export function updateClipProps(p: Project, clipIds: Iterable<string>, patch: ClipPatch): Project {
+  return updateClips(p, clipIds, (c) => {
+    let next: Clip = c;
+    if (patch.crop) {
+      const f = (v: number) => Math.min(0.9, Math.max(0, v));
+      let { left, top, right, bottom } = { left: f(patch.crop.left), top: f(patch.crop.top), right: f(patch.crop.right), bottom: f(patch.crop.bottom) };
+      // Always keep at least 5% of the picture.
+      if (left + right > 0.95) right = 0.95 - left;
+      if (top + bottom > 0.95) bottom = 0.95 - top;
+      const crop = { left, top, right, bottom };
+      if (Object.entries(crop).some(([k, v]) => c.crop[k as keyof Crop] !== v)) next = { ...next, crop };
+    }
+    if (patch.flipH !== undefined && patch.flipH !== c.flipH) next = { ...next, flipH: patch.flipH };
+    if (patch.flipV !== undefined && patch.flipV !== c.flipV) next = { ...next, flipV: patch.flipV };
+    return next;
+  });
+}
+
+export function updateAudio(p: Project, clipIds: Iterable<string>, patch: Partial<AudioSettings>): Project {
+  const fps = p.settings.frameRate;
+  return updateClips(p, clipIds, (c) => {
+    if (!isMediaClip(c) || c.kind === "image") return c;
+    const a = { ...c.audio, ...patch };
+    a.fadeIn = Math.min(c.duration, Math.max(0, snapToFrame(a.fadeIn, fps)));
+    a.fadeOut = Math.min(c.duration - a.fadeIn, Math.max(0, snapToFrame(a.fadeOut, fps)));
+    if (a.fadeIn === c.audio.fadeIn && a.fadeOut === c.audio.fadeOut && a.muted === c.audio.muted) return c;
+    return { ...c, audio: a };
+  });
+}
+
+export function addEffect(p: Project, clipId: string, effect: Effect): Project {
+  return updateClips(p, [clipId], (c) => (c.effects.some((e) => e.id === effect.id) ? c : { ...c, effects: [...c.effects, effect] }));
+}
+
+export function removeEffect(p: Project, clipId: string, effectId: string): Project {
+  return updateClips(p, [clipId], (c) =>
+    c.effects.some((e) => e.id === effectId) ? { ...c, effects: c.effects.filter((e) => e.id !== effectId) } : c,
+  );
+}
+
+export function setEffectEnabled(p: Project, clipId: string, effectId: string, enabled: boolean): Project {
+  return updateClips(p, [clipId], (c) => {
+    const e = c.effects.find((x) => x.id === effectId);
+    if (!e || e.enabled === enabled) return c;
+    return { ...c, effects: c.effects.map((x) => (x.id === effectId ? { ...x, enabled } : x)) };
+  });
+}
+
+/** Moves an effect one place earlier (-1) or later (+1) in the processing order. */
+export function moveEffect(p: Project, clipId: string, effectId: string, delta: -1 | 1): Project {
+  return updateClips(p, [clipId], (c) => {
+    const i = c.effects.findIndex((x) => x.id === effectId);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= c.effects.length) return c;
+    const effects = [...c.effects];
+    [effects[i], effects[j]] = [effects[j] as Effect, effects[i] as Effect];
+    return { ...c, effects };
+  });
+}
+
+/** Sets or removes a transition; its length is fitted to the clip (and to the other edge's transition). */
+export function setTransition(p: Project, clipId: string, edge: "in" | "out", transition: Transition | null): Project {
+  const fps = p.settings.frameRate;
+  const tpf = ticksPerFrame(fps);
+  return updateClips(p, [clipId], (c) => {
+    const key = edge === "in" ? "transitionIn" : "transitionOut";
+    const other = (edge === "in" ? c.transitionOut : c.transitionIn)?.duration ?? 0;
+    if (!transition) return c[key] ? { ...c, [key]: null } : c;
+    const room = c.duration - other;
+    if (room < tpf) return c;
+    const duration = Math.min(room, Math.max(tpf, snapToFrame(transition.duration, fps)));
+    const t = { ...transition, duration };
+    const cur = c[key];
+    if (cur && cur.type === t.type && cur.duration === t.duration && cur.direction === t.direction) return c;
+    return { ...c, [key]: t };
+  });
+}
+
+/**
+ * Replaces the speed curve, retiming the clip. Other keyframes keep their
+ * place in the content (their times scale with the duration).
+ */
+function applySpeedCurve(p: Project, c: Clip, speed: AnimatedValue, duration?: number): Clip {
+  if (!isMediaClip(c) || c.kind === "image") return c;
+  const fps = p.settings.frameRate;
+  const tpf = ticksPerFrame(fps);
+  const others = clipsOnTrack(p, c.trackId).filter((o) => o.id !== c.id && o.start >= clipEnd(c));
+  const room = Math.min(Infinity, ...others.map((o) => o.start)) - c.start;
+  const wanted = Math.max(tpf, Math.min(room, floorToFrame(duration ?? c.duration, fps)));
+  // The speed curve's keyframes are relative to the clip's current length; stretch them with it.
+  const curveFor = (d: number): AnimatedValue =>
+    speed.keyframes.length === 0 ? speed : scaleAnimated(speed, d / c.duration, d);
+  const at = (d: number): MediaClip => ({ ...c, params: { ...c.params, speed: curveFor(d) }, duration: d });
+  const fits = (d: number) =>
+    c.sourceDuration === null || c.sourceIn + sourceOffset(at(d), d) <= c.sourceDuration + 0.5;
+  let dur = wanted;
+  if (!fits(dur)) {
+    // Largest frame count that fits (sourceOffset grows with d for a stretched curve).
+    let lo = 1;
+    let hi = Math.round(wanted / tpf);
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (fits(mid * tpf)) lo = mid;
+      else hi = mid - 1;
+    }
+    dur = lo * tpf;
+  }
+  const next = at(dur);
+  const factor = dur / c.duration;
+  const { speed: finalSpeed, ...rest } = next.params;
+  // Constant speed: other keyframes stay with the content. Ramps keep the clip length.
+  const scaled = mapAnimation({ ...next, params: rest }, (av) => scaleAnimated(av, factor, dur));
+  return fitEdges({ ...scaled, params: finalSpeed ? { ...scaled.params, speed: finalSpeed } : scaled.params });
+}
+
+/** Constant speed. The clip keeps showing the same source span, so its duration changes (limited by the next clip). */
+export function setSpeed(p: Project, clipId: string, speed: number): Project {
+  const s = Math.min(SPEED_LIMITS.max, Math.max(SPEED_LIMITS.min, speed));
+  return updateClips(p, [clipId], (c) => {
+    if (!isMediaClip(c) || c.kind === "image") return c;
+    const cur = c.params.speed;
+    if (cur && cur.keyframes.length === 0 && cur.value === s) return c;
+    if (!cur && s === 1) return c;
+    const span = sourceSpan(c);
+    return applySpeedCurve(p, c, { value: s, keyframes: [] }, span / s);
+  });
+}
+
+/** Linear speed ramp from `from` to `to` across the clip. Shortened if the source runs out. */
+export function setSpeedRamp(p: Project, clipId: string, from: number, to: number): Project {
+  const lim = (v: number) => Math.min(SPEED_LIMITS.max, Math.max(SPEED_LIMITS.min, v));
+  return updateClips(p, [clipId], (c) => {
+    if (!isMediaClip(c) || c.kind === "image") return c;
+    const ramp: AnimatedValue = {
+      value: lim(from),
+      keyframes: [
+        { time: 0, value: lim(from), easing: "linear" },
+        { time: c.duration, value: lim(to), easing: "linear" },
+      ],
+    };
+    return applySpeedCurve(p, c, ramp);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -571,9 +942,24 @@ export function validateProject(p: Project): string[] {
     if (c.start % tpf !== 0) errors.push(`${where}: start off frame grid`);
     if (isMediaClip(c)) {
       if (!Number.isSafeInteger(c.sourceIn) || c.sourceIn < 0) errors.push(`${where}: bad sourceIn ${c.sourceIn}`);
-      if (c.sourceDuration !== null && c.sourceIn + c.duration > c.sourceDuration) {
+      if (c.sourceDuration !== null && Math.round(c.sourceIn + sourceSpan(c)) > c.sourceDuration + 1) {
         errors.push(`${where}: past end of source`);
       }
+      if (c.audio.fadeIn < 0 || c.audio.fadeOut < 0 || c.audio.fadeIn + c.audio.fadeOut > c.duration) {
+        errors.push(`${where}: audio fades longer than the clip`);
+      }
+    }
+    const animated = [...Object.values(c.params), ...c.effects.flatMap((e) => Object.values(e.params))];
+    for (const av of animated) {
+      if (!av) continue;
+      for (let i = 0; i < av.keyframes.length; i++) {
+        const k = av.keyframes[i] as { time: number };
+        if (k.time < 0 || k.time > c.duration) errors.push(`${where}: keyframe outside the clip`);
+        if (i > 0 && (av.keyframes[i - 1] as { time: number }).time >= k.time) errors.push(`${where}: keyframes out of order`);
+      }
+    }
+    if ((c.transitionIn?.duration ?? 0) + (c.transitionOut?.duration ?? 0) > c.duration) {
+      errors.push(`${where}: transitions longer than the clip`);
     }
   }
   for (const t of p.tracks) {

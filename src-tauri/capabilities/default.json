@@ -16,6 +16,8 @@
     "allow-retry-media",
     "allow-retry-proxy",
     "allow-load-project",
-    "allow-save-project"
+    "allow-save-project",
+    "allow-render-frame",
+    "allow-export-frame"
   ]
 }

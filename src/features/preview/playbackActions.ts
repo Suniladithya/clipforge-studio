@@ -1,8 +1,13 @@
 /** Transport actions shared by the buttons and keyboard shortcuts. */
+import { exportFrame } from "@/lib/tauri/commands";
 import { playbackRange } from "@/playback/compositor";
+import { buildRenderRequest } from "@/render/final";
+import { useMediaStore } from "@/store/mediaStore";
 import { usePlaybackStore } from "@/store/playbackStore";
 import { useProjectStore } from "@/store/projectStore";
 import { selectedClipIds, useSelectionStore } from "@/store/selectionStore";
+import { useTimelineStore } from "@/store/timelineStore";
+import { formatTicksTimecode } from "@/timeline/time";
 
 /** Whether there is anything to play in the current scope. */
 export function canPlay(): boolean {
@@ -22,4 +27,18 @@ export function togglePlayback(): void {
 export function toggleSoloSelection(): void {
   const s = usePlaybackStore.getState();
   s.setScope(s.scope === "selection" ? "timeline" : "selection");
+}
+
+/**
+ * Renders the frame under the playhead with the final renderer (FFmpeg, original
+ * media, full output resolution) and saves it as a PNG the user picks.
+ */
+export async function exportCurrentFrame(): Promise<string | null> {
+  usePlaybackStore.getState().setPlaying(false);
+  const project = useProjectStore.getState().project;
+  const t = useTimelineStore.getState().playhead;
+  const assets = new Map(useMediaStore.getState().assets.map((a) => [a.id, a]));
+  const request = await buildRenderRequest(project, t, assets);
+  const name = `${project.name} ${formatTicksTimecode(t, project.settings.frameRate).replace(/:/g, "-")}`;
+  return exportFrame(request, name);
 }

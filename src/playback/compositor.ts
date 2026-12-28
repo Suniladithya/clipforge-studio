@@ -12,6 +12,7 @@
  */
 import { clipEnd, isMediaClip, type Clip, type MediaClip, type Project, type TextClip, type Track } from "@/timeline/model";
 import { projectDuration } from "@/timeline/operations";
+import { sourceTimeAt } from "@/timeline/speed";
 import { TICKS_PER_SECOND } from "@/timeline/time";
 
 export type VisualLayer =
@@ -38,9 +39,9 @@ export type Solo = ReadonlySet<string> | null;
 const isActive = (c: Clip, t: number) => c.start <= t && t < clipEnd(c);
 const included = (c: Clip, solo: Solo) => solo === null || solo.has(c.id);
 
-/** Seconds into the source media for timeline time `t` (ticks). */
+/** Seconds into the source media for timeline time `t` (ticks), following the clip's speed curve. */
 export function mediaTimeAt(clip: MediaClip, t: number): number {
-  return (clip.sourceIn + (t - clip.start)) / TICKS_PER_SECOND;
+  return sourceTimeAt(clip, t - clip.start) / TICKS_PER_SECOND;
 }
 
 function clipsByTrack(project: Project): Map<string, Clip[]> {

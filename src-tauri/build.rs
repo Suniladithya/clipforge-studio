@@ -11,6 +11,8 @@ fn main() {
             "retry_proxy",
             "load_project",
             "save_project",
+            "render_frame",
+            "export_frame",
         ]),
     ))
     .expect("failed to run tauri-build");

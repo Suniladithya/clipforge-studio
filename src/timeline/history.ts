@@ -13,7 +13,7 @@ export interface TimelineCommand {
    * Consecutive commands with the same key within MERGE_WINDOW_MS become one
    * undo step (e.g. typing in a text clip).
    */
-  readonly mergeKey?: string;
+  readonly mergeKey?: string | undefined;
   execute(project: Project): Project;
 }
 

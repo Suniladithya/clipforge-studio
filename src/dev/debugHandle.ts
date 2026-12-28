@@ -5,6 +5,11 @@ import { usePlaybackStore } from "@/store/playbackStore";
 import { useProjectStore } from "@/store/projectStore";
 import { useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
+import * as effects from "@/effects/registry";
+import * as evaluate from "@/render/evaluate";
+import { buildRenderRequest } from "@/render/final";
+import { renderFrame } from "@/lib/tauri/commands";
+import * as ops from "@/timeline/operations";
 import { validateProject } from "@/timeline/operations";
 
 export function installDebugHandle(): void {
@@ -16,6 +21,12 @@ export function installDebugHandle(): void {
       media: useMediaStore,
       playback: usePlaybackStore,
       engine: () => getPlaybackEngine().stats(),
+      engineRef: () => getPlaybackEngine(),
+      ops,
+      effects,
+      evaluate,
+      buildRenderRequest,
+      renderFrame,
       validateProject,
     },
   });

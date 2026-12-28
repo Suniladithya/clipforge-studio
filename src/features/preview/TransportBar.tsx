@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { IconButton, Select } from "@/components/ui";
 import { jumpToEdge } from "@/features/timeline/actions";
 import { formatTicksTimecode } from "@/timeline/time";
@@ -6,7 +7,14 @@ import { PLAYBACK_SPEEDS, usePlaybackStore, type PlaybackSpeed } from "@/store/p
 import { useProjectStore } from "@/store/projectStore";
 import { useSelectedClipIds } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
-import { togglePlayback } from "./playbackActions";
+import { exportCurrentFrame, togglePlayback } from "./playbackActions";
+
+type ExportState = { kind: "idle" } | { kind: "busy" } | { kind: "done"; path: string } | { kind: "error"; message: string };
+
+function errorMessage(e: unknown): string {
+  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
+  return String(e);
+}
 
 const SPEED_OPTIONS = PLAYBACK_SPEEDS.map((v) => ({
   value: v,
@@ -30,6 +38,19 @@ export function TransportBar({ onFullscreen, fullscreen }: TransportBarProps) {
   const soloing = usePlaybackStore((s) => s.scope === "selection");
   const hasSelection = useSelectedClipIds().length > 0;
   const playable = soloing ? hasSelection : duration > 0;
+  const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
+  useEffect(() => {
+    if (exportState.kind !== "done" && exportState.kind !== "error") return;
+    const id = setTimeout(() => setExportState({ kind: "idle" }), exportState.kind === "error" ? 8000 : 4000);
+    return () => clearTimeout(id);
+  }, [exportState]);
+  const onExportFrame = () => {
+    setExportState({ kind: "busy" });
+    exportCurrentFrame().then(
+      (path) => setExportState(path ? { kind: "done", path } : { kind: "idle" }),
+      (e: unknown) => setExportState({ kind: "error", message: errorMessage(e) }),
+    );
+  };
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-3 border-t border-border bg-panel-raised px-3">
@@ -56,6 +77,22 @@ export function TransportBar({ onFullscreen, fullscreen }: TransportBarProps) {
       </div>
 
       <div className="flex w-48 items-center justify-end gap-1.5">
+        {exportState.kind !== "idle" && (
+          <span
+            role="status"
+            data-testid="export-frame-status"
+            title={exportState.kind === "done" ? exportState.path : exportState.kind === "error" ? exportState.message : undefined}
+            className={`max-w-24 truncate text-2xs ${exportState.kind === "error" ? "text-rose-400" : "text-fg-muted"}`}
+          >
+            {exportState.kind === "busy" ? "Rendering…" : exportState.kind === "done" ? "Frame saved" : "Export failed"}
+          </span>
+        )}
+        <IconButton
+          icon="camera"
+          label="Export frame as PNG (final render)"
+          disabled={exportState.kind === "busy" || duration === 0}
+          onClick={onExportFrame}
+        />
         <div className="w-[4.5rem]">
           <Select<PlaybackSpeed>
             aria-label="Playback speed"

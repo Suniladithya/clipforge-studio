@@ -5,20 +5,29 @@
  */
 import {
   ASPECT_RATIOS,
+  type AnimatedValue,
+  type AudioSettings,
   type Clip,
+  type ClipParam,
+  type Crop,
+  DIRECTIONS,
+  EASINGS,
+  EFFECT_TYPES,
   type Effect,
-  type EffectType,
-  type EasingCurve,
   FRAME_RATES,
   type FrameRate,
   type Keyframe,
   PROJECT_SCHEMA_VERSION,
   type Project,
+  TEXT_ANIMATIONS,
+  type TextAnimation,
+  type TextStyle,
   type Track,
+  TRANSITION_TYPES,
   type Transition,
-  type TransitionType,
 } from "./model";
-import { validateProject } from "./operations";
+import { DEFAULT_TEXT_STYLE, NO_CROP, validateProject } from "./operations";
+import { CLIP_PARAMS } from "./params";
 
 export function toDocument(project: Project): string {
   return JSON.stringify(project);
@@ -60,32 +69,90 @@ function arr(v: unknown, where: string): unknown[] {
   return v;
 }
 
-const EFFECT_TYPES: readonly EffectType[] = ["opacity", "volume", "brightness", "contrast", "saturation", "blur", "speed"];
-const EASINGS: readonly EasingCurve[] = ["linear", "hold", "easeIn", "easeOut", "easeInOut"];
-const TRANSITIONS: readonly TransitionType[] = ["crossfade", "dipToBlack", "wipeLeft", "slideLeft"];
-
 function parseKeyframe(v: unknown, w: string): Keyframe {
   const o = obj(v, w);
   return { time: int(o.time, `${w}.time`), value: num(o.value, `${w}.value`), easing: oneOf(o.easing, EASINGS, `${w}.easing`) };
 }
 
+function parseAnimated(v: unknown, w: string): AnimatedValue {
+  const o = obj(v, w);
+  return {
+    value: num(o.value, `${w}.value`),
+    keyframes: arr(o.keyframes, `${w}.keyframes`).map((k, i) => parseKeyframe(k, `${w}.keyframes[${i}]`)),
+  };
+}
+
 function parseEffect(v: unknown, w: string): Effect {
   const o = obj(v, w);
   const params: Effect["params"] = {};
-  for (const [name, raw] of Object.entries(obj(o.params, `${w}.params`))) {
-    const p = obj(raw, `${w}.params.${name}`);
-    params[name] = {
-      value: num(p.value, `${w}.params.${name}.value`),
-      keyframes: arr(p.keyframes, `${w}.params.${name}.keyframes`).map((k, i) => parseKeyframe(k, `${w}.params.${name}.keyframes[${i}]`)),
-    };
-  }
+  for (const [name, raw] of Object.entries(obj(o.params, `${w}.params`))) params[name] = parseAnimated(raw, `${w}.params.${name}`);
   return { id: str(o.id, `${w}.id`), type: oneOf(o.type, EFFECT_TYPES, `${w}.type`), enabled: bool(o.enabled, `${w}.enabled`), params };
 }
 
 function parseTransition(v: unknown, w: string): Transition | null {
   if (v === null) return null;
   const o = obj(v, w);
-  return { id: str(o.id, `${w}.id`), type: oneOf(o.type, TRANSITIONS, `${w}.type`), duration: int(o.duration, `${w}.duration`) };
+  return {
+    id: str(o.id, `${w}.id`),
+    type: oneOf(o.type, TRANSITION_TYPES, `${w}.type`),
+    duration: int(o.duration, `${w}.duration`),
+    direction: oneOf(o.direction, DIRECTIONS, `${w}.direction`),
+  };
+}
+
+function parseParams(v: unknown, w: string): Partial<Record<ClipParam, AnimatedValue>> {
+  const out: Partial<Record<ClipParam, AnimatedValue>> = {};
+  for (const [name, raw] of Object.entries(obj(v, w))) {
+    const key = oneOf(name, Object.keys(CLIP_PARAMS) as ClipParam[], `${w}.${name}`);
+    out[key] = parseAnimated(raw, `${w}.${name}`);
+  }
+  return out;
+}
+
+function parseCrop(v: unknown, w: string): Crop {
+  const o = obj(v, w);
+  const f = (k: keyof Crop) => {
+    const n = num(o[k], `${w}.${k}`);
+    if (n < 0 || n > 0.95) throw new Invalid(`${w}.${k}: out of range`);
+    return n;
+  };
+  return { left: f("left"), top: f("top"), right: f("right"), bottom: f("bottom") };
+}
+
+function parseAudio(v: unknown, w: string): AudioSettings {
+  const o = obj(v, w);
+  return { fadeIn: int(o.fadeIn, `${w}.fadeIn`), fadeOut: int(o.fadeOut, `${w}.fadeOut`), muted: bool(o.muted, `${w}.muted`) };
+}
+
+function parseTextAnim(v: unknown, w: string): TextAnimation {
+  const o = obj(v, w);
+  return { type: oneOf(o.type, TEXT_ANIMATIONS, `${w}.type`), duration: int(o.duration, `${w}.duration`) };
+}
+
+function parseText(v: unknown, w: string, version: number): TextStyle {
+  const t = obj(v, w);
+  const base = {
+    content: str(t.content, `${w}.content`),
+    fontSize: num(t.fontSize, `${w}.fontSize`),
+    color: str(t.color, `${w}.color`),
+    bold: bool(t.bold, `${w}.bold`),
+  };
+  if (version === 1) return { ...DEFAULT_TEXT_STYLE, ...base };
+  return {
+    ...base,
+    fontFamily: str(t.fontFamily, `${w}.fontFamily`),
+    italic: bool(t.italic, `${w}.italic`),
+    align: oneOf(t.align, ["left", "center", "right"] as const, `${w}.align`),
+    background: t.background === null ? null : str(t.background, `${w}.background`),
+    outlineColor: str(t.outlineColor, `${w}.outlineColor`),
+    outlineWidth: num(t.outlineWidth, `${w}.outlineWidth`),
+    shadowColor: str(t.shadowColor, `${w}.shadowColor`),
+    shadowBlur: num(t.shadowBlur, `${w}.shadowBlur`),
+    shadowX: num(t.shadowX, `${w}.shadowX`),
+    shadowY: num(t.shadowY, `${w}.shadowY`),
+    animIn: parseTextAnim(t.animIn, `${w}.animIn`),
+    animOut: parseTextAnim(t.animOut, `${w}.animOut`),
+  };
 }
 
 function parseTrack(v: unknown, w: string): Track {
@@ -101,50 +168,46 @@ function parseTrack(v: unknown, w: string): Track {
   };
 }
 
-function parseClip(v: unknown, w: string): Clip {
+function parseClip(v: unknown, w: string, version: number): Clip {
   const o = obj(v, w);
+  const v1 = version === 1;
   const base = {
     id: str(o.id, `${w}.id`),
     trackId: str(o.trackId, `${w}.trackId`),
     name: str(o.name, `${w}.name`),
     start: int(o.start, `${w}.start`),
     duration: int(o.duration, `${w}.duration`),
-    effects: arr(o.effects, `${w}.effects`).map((e, i) => parseEffect(e, `${w}.effects[${i}]`)),
-    transitionIn: parseTransition(o.transitionIn, `${w}.transitionIn`),
-    transitionOut: parseTransition(o.transitionOut, `${w}.transitionOut`),
+    // Version 1 had placeholder effect/transition types that the UI never created.
+    params: v1 ? {} : parseParams(o.params, `${w}.params`),
+    crop: v1 ? NO_CROP : parseCrop(o.crop, `${w}.crop`),
+    flipH: v1 ? false : bool(o.flipH, `${w}.flipH`),
+    flipV: v1 ? false : bool(o.flipV, `${w}.flipV`),
+    effects: v1 ? [] : arr(o.effects, `${w}.effects`).map((e, i) => parseEffect(e, `${w}.effects[${i}]`)),
+    transitionIn: v1 ? null : parseTransition(o.transitionIn, `${w}.transitionIn`),
+    transitionOut: v1 ? null : parseTransition(o.transitionOut, `${w}.transitionOut`),
   };
   const kind = oneOf(o.kind, ["video", "audio", "image", "text"] as const, `${w}.kind`);
-  if (kind === "text") {
-    const t = obj(o.text, `${w}.text`);
-    return {
-      ...base,
-      kind,
-      text: {
-        content: str(t.content, `${w}.text.content`),
-        fontSize: num(t.fontSize, `${w}.text.fontSize`),
-        color: str(t.color, `${w}.text.color`),
-        bold: bool(t.bold, `${w}.text.bold`),
-      },
-    };
-  }
+  if (kind === "text") return { ...base, kind, text: parseText(o.text, `${w}.text`, version) };
   return {
     ...base,
     kind,
     assetId: int(o.assetId, `${w}.assetId`),
     sourceIn: int(o.sourceIn, `${w}.sourceIn`),
     sourceDuration: o.sourceDuration === null ? null : int(o.sourceDuration, `${w}.sourceDuration`),
+    audio: v1 ? { fadeIn: 0, fadeOut: 0, muted: false } : parseAudio(o.audio, `${w}.audio`),
   };
 }
 
 export function parseProjectDocument(json: string): ParseResult {
   try {
     const o = obj(JSON.parse(json), "project");
-    if (o.schemaVersion !== PROJECT_SCHEMA_VERSION) {
-      throw new Invalid(`unsupported project version ${JSON.stringify(o.schemaVersion)}`);
+    const version = o.schemaVersion;
+    if (version !== 1 && version !== PROJECT_SCHEMA_VERSION) {
+      throw new Invalid(`unsupported project version ${JSON.stringify(version)}`);
     }
     const settings = obj(o.settings, "settings");
     const clips: Record<string, Clip> = {};
-    for (const [key, raw] of Object.entries(obj(o.clips, "clips"))) clips[key] = parseClip(raw, `clips.${key}`);
+    for (const [key, raw] of Object.entries(obj(o.clips, "clips"))) clips[key] = parseClip(raw, `clips.${key}`, version);
     const project: Project = {
       schemaVersion: PROJECT_SCHEMA_VERSION,
       name: str(o.name, "name"),

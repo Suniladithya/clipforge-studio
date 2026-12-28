@@ -45,6 +45,16 @@ const PATHS = {
   fit: "M3 12h18 M7 8l-4 4 4 4 M17 8l4 4-4 4",
   chevronRight: "M9 18l6-6-6-6",
   keyboard: "M3 6h18v12H3z M7 10h.01 M11 10h.01 M15 10h.01 M7 14h10",
+  diamond: "M12 3l9 9-9 9-9-9z",
+  diamondFilled: "M12 3l9 9-9 9-9-9z M12 7l5 5-5 5-5-5z M12 10l2 2-2 2-2-2z",
+  chevronUp: "M18 15l-6-6-6 6",
+  chevronDown: "M6 9l6 6 6-6",
+  flipH: "M12 3v18 M8 7 3 12l5 5z M16 7l5 5-5 5z",
+  flipV: "M3 12h18 M7 8l5-5 5 5z M7 16l5 5 5-5z",
+  sparkles: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z M19 17l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z",
+  power: "M12 3v9 M6.3 6.3a8 8 0 1 0 11.4 0",
+  reset: "M4 12a8 8 0 1 0 2.3-5.7L4 8.5 M4 4v4.5h4.5",
+  camera: "M4 7h4l2-3h4l2 3h4v13H4z M12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z",
 } as const;
 
 export type IconName = keyof typeof PATHS;

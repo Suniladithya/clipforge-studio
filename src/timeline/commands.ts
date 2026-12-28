@@ -3,7 +3,7 @@
  * Commands that create clips expose the new ids via `created` after running.
  */
 import type { TimelineCommand } from "./history";
-import type { AspectRatio, Clip, FrameRate, Project, TextStyle, TrackKind } from "./model";
+import type { AspectRatio, AudioSettings, Clip, EasingCurve, Effect, FrameRate, Project, TextStyle, TrackKind, Transition } from "./model";
 import * as ops from "./operations";
 
 const plural = (n: number, word: string) => (n === 1 ? word : `${word}s`);
@@ -155,4 +155,86 @@ export function setFrameRateCommand(fps: FrameRate): TimelineCommand {
 
 export function renameProjectCommand(name: string): TimelineCommand {
   return { label: "Rename project", mergeKey: "project-name", execute: (p: Project) => ops.renameProject(p, name) };
+}
+
+// ---- clip properties, keyframes, effects, transitions, audio, speed ----------
+
+const targetKey = (t: ops.ParamTarget) => ("effectId" in t ? `${t.effectId}.${t.param}` : t.param);
+
+/** Slider edits of one parameter merge into one undo step while dragging. */
+export function setParamCommand(ids: readonly string[], target: ops.ParamTarget, value: number, at: number, label: string): TimelineCommand {
+  return {
+    label: `Change ${label.toLowerCase()}`,
+    mergeKey: `param:${ids.join(",")}:${targetKey(target)}:${at}`,
+    execute: (p) => ops.setParam(p, ids, target, value, at),
+  };
+}
+
+export function toggleKeyframeCommand(id: string, target: ops.ParamTarget, at: number): TimelineCommand {
+  return { label: "Toggle keyframe", execute: (p) => ops.toggleKeyframe(p, id, target, at) };
+}
+
+export function setKeyframeEasingCommand(id: string, target: ops.ParamTarget, index: number, easing: EasingCurve): TimelineCommand {
+  return { label: "Change keyframe easing", execute: (p) => ops.setKeyframeEasing(p, id, target, index, easing) };
+}
+
+export function moveKeyframeCommand(id: string, target: ops.ParamTarget, index: number, to: number): TimelineCommand {
+  return { label: "Move keyframe", execute: (p) => ops.moveKeyframe(p, id, target, index, to) };
+}
+
+export function setKeyframeValueCommand(id: string, target: ops.ParamTarget, index: number, value: number): TimelineCommand {
+  return {
+    label: "Change keyframe value",
+    mergeKey: `kfv:${id}:${targetKey(target)}:${index}`,
+    execute: (p) => ops.setKeyframeValue(p, id, target, index, value),
+  };
+}
+
+export function removeKeyframeCommand(id: string, target: ops.ParamTarget, index: number): TimelineCommand {
+  return { label: "Delete keyframe", execute: (p) => ops.removeKeyframe(p, id, target, index) };
+}
+
+export function clearKeyframesCommand(id: string, target: ops.ParamTarget, at: number): TimelineCommand {
+  return { label: "Remove animation", execute: (p) => ops.clearKeyframes(p, id, target, at) };
+}
+
+export function updateClipPropsCommand(ids: readonly string[], patch: ops.ClipPatch, label: string): TimelineCommand {
+  return { label, mergeKey: patch.crop ? `crop:${ids.join(",")}` : undefined, execute: (p) => ops.updateClipProps(p, ids, patch) };
+}
+
+export function updateAudioCommand(ids: readonly string[], patch: Partial<AudioSettings>, label: string): TimelineCommand {
+  const merge = patch.muted === undefined ? `audio:${ids.join(",")}:${Object.keys(patch).join(",")}` : undefined;
+  return { label, mergeKey: merge, execute: (p) => ops.updateAudio(p, ids, patch) };
+}
+
+export function addEffectCommand(id: string, effect: Effect, label: string): TimelineCommand {
+  return { label: `Add ${label.toLowerCase()}`, execute: (p) => ops.addEffect(p, id, effect) };
+}
+
+export function removeEffectCommand(id: string, effectId: string): TimelineCommand {
+  return { label: "Remove effect", execute: (p) => ops.removeEffect(p, id, effectId) };
+}
+
+export function setEffectEnabledCommand(id: string, effectId: string, enabled: boolean): TimelineCommand {
+  return { label: enabled ? "Enable effect" : "Disable effect", execute: (p) => ops.setEffectEnabled(p, id, effectId, enabled) };
+}
+
+export function moveEffectCommand(id: string, effectId: string, delta: -1 | 1): TimelineCommand {
+  return { label: "Reorder effects", execute: (p) => ops.moveEffect(p, id, effectId, delta) };
+}
+
+export function setTransitionCommand(id: string, edge: "in" | "out", transition: Transition | null): TimelineCommand {
+  return {
+    label: transition ? "Change transition" : "Remove transition",
+    mergeKey: transition ? `transition:${id}:${edge}` : undefined,
+    execute: (p) => ops.setTransition(p, id, edge, transition),
+  };
+}
+
+export function setSpeedCommand(id: string, speed: number): TimelineCommand {
+  return { label: "Change speed", mergeKey: `speed:${id}`, execute: (p) => ops.setSpeed(p, id, speed) };
+}
+
+export function setSpeedRampCommand(id: string, from: number, to: number): TimelineCommand {
+  return { label: "Speed ramp", mergeKey: `ramp:${id}`, execute: (p) => ops.setSpeedRamp(p, id, from, to) };
 }

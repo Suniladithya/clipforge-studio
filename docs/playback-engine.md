@@ -16,17 +16,17 @@ that works, how it was tested, and what it can't do yet.
  │      └──────────── engine.tick (rAF) ── MediaPool (pooled <video>/<audio>) + ImageCache     │
  │                         │                │ seek / play / rate nudges                        │
  │                         ▼                ▼                                                  │
- │              timeline playhead     <canvas> (Canvas 2D: drawImage per layer, text)          │
+ │              timeline playhead     <canvas> (WebGL2: evaluated FramePlan, see effects doc)  │
  └─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Preview is separate from final rendering
 
-| | Preview (this phase) | Export (a later phase) |
+| | Preview | Final render ("Export frame" now; full export next) |
 |---|---|---|
 | Reads | **Proxies** in the app cache | The **original** files |
 | Decoder | WebView2 (`<video>` / `<audio>` / `<img>`), GPU-assisted | FFmpeg |
-| Compositor | Canvas 2D in the UI | An FFmpeg filter graph built from the same project document |
+| Compositor | WebGL2 in the UI (since phase 5) | An FFmpeg filter graph built from the same evaluated frame plan |
 | Goal | Responsive, frame-accurate when paused, in sync when playing | Exact pixels at full quality |
 
 Both read the same project document and follow the same layering rules (`src/playback/compositor.ts` is the
@@ -73,7 +73,8 @@ Busy 720p test patterns come out at about 2.9 MB per 8 s (≈ 20 MB/min). Ordina
 | `compositor.ts` | Pure functions: `frameAt(project, t, solo)` → visual layers (bottom→top) + audio sources with their source media times; `upcomingMediaClips`; `playbackRange`; `containRect`. Unit-tested. |
 | `clock.ts` | `PlaybackClock`: master time in ticks from `performance.now()`, speed, `hold()` for stalls. Unit-tested with an injected clock. |
 | `mediaPool.ts` | `MediaPool` of reusable `<video>`/`<audio>` elements and an LRU `ImageCache`. |
-| `engine.ts` | `PlaybackEngine`: the rAF loop, element sync, canvas drawing, playhead write-back. One instance (one monitor). |
+| `engine.ts` | `PlaybackEngine`: the rAF loop, element sync, drawing through the WebGL2 compositor (`src/render/webgl.ts`), Web Audio gain, playhead write-back. One instance (one monitor). |
+| `audioGraph.ts` | Web Audio routing: each element → its GainNode (volume up to 200%, fades, mute) → analyser → speakers. |
 
 ### Layering rules
 
@@ -81,17 +82,21 @@ Busy 720p test patterns come out at about 2.9 MB per 8 s (≈ 20 MB/min). Ordina
 - A clip is active on `[start, start + duration)`. At a cut the incoming clip shows on the exact frame.
 - Hidden video tracks are not drawn, but their video clips still play sound. Muted tracks are silent.
 - Video clips play their own audio. Audio-track clips play sound only.
-- Images and video are fitted "contain" (letterboxed) and centred. Image alpha is respected.
-- Text is centred and multi-line. `fontSize` is in pixels at 1080p and scales with the canvas, with a thin dark
-  outline for legibility.
+- Images and video are fitted "contain" (letterboxed) and centred at scale 1, then positioned, scaled, rotated,
+  cropped, flipped, colour-corrected and filtered per clip (see [effects-and-animation.md](effects-and-animation.md)).
+  Image alpha is respected.
+- Text is rasterised by `src/render/text.ts` (font, background, outline, shadow, alignment). `fontSize` is in
+  pixels at 1080p and scales with the canvas.
 - **Preview selected clips** (solo button): only the selected clips are drawn and heard, and Play covers just
   their time span. Anything else on the timeline is ignored.
 
 ### Time
 
-- `mediaTime = (sourceIn + (t − clip.start)) / 600` (integer ticks, converted to seconds once).
-- **Paused:** each element is sought to the middle of the timeline frame (`+ half a frame`), so floating-point
-  rounding can't land on the previous source frame. The canvas waits for pending seeks (`seeked`, max 1.5 s)
+- `mediaTime = (sourceIn + ∫ speed) / 600`. With speed 1 this is `sourceIn + (t − clip.start)` (see `src/timeline/speed.ts`).
+  While playing, each element's `playbackRate` is the transport speed × the clip's speed at that moment.
+- **Paused:** the source time under the middle of the timeline frame is snapped to the middle of the source frame
+  it falls in (`sourceFrameMiddle`), so floating-point rounding can't land on a neighbouring frame, and the final
+  renderer picks the same frame. The canvas waits for pending seeks (`seeked`, max 1.5 s)
   before drawing, so a composite is never half-updated.
 - **Playing:** the clock is the master, and elements follow it:
   - drift > 0.15 s → seek;
@@ -192,14 +197,12 @@ The phase 3 timeline suite (69 checks) still passes.
 - **Sync accuracy while playing** is about ±1–3 frames (the browser decides exactly when a decoded frame is shown).
   **Paused frames are exact.** Rate nudging keeps sound continuous, so audio may run up to 10% fast or slow for a
   moment while catching up.
-- **Audio mixing** uses one element per sound source, mixed by the system. There's no per-clip volume, fades or
-  waveform yet, and no reverse or J/K/L shuttle.
-- **Compositing is fixed** to centred "contain" placement: there's no position/scale/rotation, opacity, blend
-  modes, transitions or effects yet. The data model has fields for them and a later phase adds the UI. Canvas 2D
-  was chosen over WebGL for now because Chromium's `drawImage` of a video is already GPU-backed. WebGL becomes
-  worthwhile when effects need shaders.
-- **Preview vs export.** The preview uses the browser's YUV→RGB conversion and scaling, and system fonts for
-  text. The FFmpeg export may differ slightly in colour, scaling and text rendering.
+- **Audio mixing:** one element per sound source, each through its own Web Audio gain (per-clip volume up to 200%,
+  fades and mute). No waveform display yet, and no reverse or J/K/L shuttle.
+- **No blend modes** (layers use normal alpha compositing).
+- **Preview vs final render.** The preview reads proxies and uses the browser's YUV→RGB conversion. The final
+  renderer reads originals. The pixel parity test bounds the difference (mean about 1–4/255 on the test media).
+  Text is identical, because both use the same rasteriser.
 - **Offline media.** If the original file is missing, the clip shows "Media offline" even when a proxy still
   exists, because export couldn't render it.
 
@@ -210,3 +213,5 @@ The phase 3 timeline suite (69 checks) still passes.
 - Media elements use `crossOrigin="anonymous"`. Tauri's asset protocol answers with CORS headers for the app's
   own origin, so the canvas stays readable (not tainted) without widening the CSP.
 - One new command, `retry_proxy`, has its own `allow-retry-proxy` permission.
+- Media elements are routed into Web Audio. That only works because they are CORS-clean, the same reason the
+  WebGL textures can be uploaded.

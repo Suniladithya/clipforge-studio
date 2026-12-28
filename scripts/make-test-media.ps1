@@ -47,6 +47,11 @@ Invoke-FFmpeg @("-f", "lavfi", "-i", "color=c=red:size=320x360,format=rgba",
                 "-f", "lavfi", "-i", "color=c=black@0.0:size=320x360,format=rgba",
                 "-filter_complex", "[0][1]hstack,format=rgba", "-frames:v", "1", "overlay-half-red.png")
 
+# Preview/final-render parity: an asymmetric gradient with soft detail, so
+# flips, crops, blur and sharpen all change the sampled pixels. Lossless PNG.
+Invoke-FFmpeg @("-f", "lavfi", "-i", "color=c=black:size=640x360,format=gbrp,geq=r='X*255/W':g='Y*255/H':b='128+90*sin(X/9)*cos(Y/7)'",
+                "-frames:v", "1", "parity-pattern.png")
+
 # Negative cases: a corrupt "video" and an unsupported file type.
 Set-Content -Path "corrupt-video.mp4" -Value "this is not a real video file" -Encoding ascii
 Set-Content -Path "notes.txt" -Value "unsupported format" -Encoding ascii

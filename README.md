@@ -3,10 +3,11 @@
 A local, offline desktop video editor for Windows 10/11, built with Tauri 2 (Rust) and React + TypeScript.
 Everything runs on your machine. Nothing is uploaded and there's no cloud processing.
 
-> **Status: phase 4, preview and playback (v0.1.0).** The media library, a working multitrack timeline and a
-> real preview monitor are done. The monitor composites the timeline (overlapping tracks, image and text
-> overlays) from lightweight proxy files, with play/pause, frame stepping, speed, resolution and zoom. Export is
-> **not implemented yet**. Its button is visibly disabled and says why.
+> **Status: phase 5, editing tools (v0.1.0).** The media library, the multitrack timeline, the preview monitor
+> and the editing tools are done: adjustments, crop/rotate/resize/flip, styled and animated text, effects,
+> transitions, per-clip audio, keyframes and speed ramps. All are non-destructive and undoable, drawn live by a
+> WebGL2 preview, and rendered identically by the FFmpeg final renderer (**Export frame** saves a PNG). Full video
+> export is **not implemented yet**. Its button is visibly disabled and says why.
 
 ## What works today
 
@@ -34,6 +35,13 @@ Everything runs on your machine. Nothing is uploaded and there's no cloud proces
 | **Preview** | Shows the actual timeline: every track composited bottom to top, image alpha, text overlays, hidden/muted tracks. Exact frame when paused, including at cuts. |
 | **Playback** | Play/pause (**Space**), frame step (← / →), seek anywhere, speed 0.25×–2×, stops at the end. The playhead and timecode follow, and the timeline pages along. |
 | **Monitor** | Preview resolution Full / ½ / ¼, zoom Fit or 25–200%, fullscreen, and "preview only the selected clips" (solo). |
+| **Adjust** | Brightness, contrast, saturation, temperature, tint, exposure, opacity. Crop, rotate, resize (scale, Fit, Fill frame), flip, position. All keyframable except crop and flip. |
+| **Text** | Font family (system fonts), size, colour, bold/italic, alignment, position presets, background box, outline, shadow, and in/out animation (fade, slide, pop, typewriter) |
+| **Effects** | Blur, sharpen, grayscale, sepia, vignette, glitch, zoom (push-in/pull-out). Stack them, reorder them, switch them off. Their parameters are keyframable. |
+| **Transitions** | Fade, dissolve, slide, zoom, wipe, at the start and end of any clip, with direction and length. Between adjacent clips the outgoing clip keeps playing. |
+| **Audio** | Volume 0–200% (keyframable), fade in/out, per-clip mute, trimming on the timeline, multiple audio tracks |
+| **Animation** | Keyframes on position, scale, rotation, opacity and every other value: ◇ next to each slider, plus a Keys tab to retime, re-value, ease or delete keys. Constant speed (0.1×–4×) and linear speed ramps. |
+| **Export frame** | The camera button renders the frame under the playhead at full resolution from the original files (FFmpeg) and saves a PNG |
 
 ## Prerequisites (Windows)
 
@@ -89,7 +97,10 @@ src/                         React frontend (UI only: no direct disk, process or
   timeline/                  Timeline engine: data model, integer timebase, pure edit operations,
                              commands + undo history, snapping, (de)serialisation. No React. Unit-tested.
   playback/                  Preview engine: compositor (pure, tested), master clock, media element pool,
-                             canvas renderer and sync loop
+                             sync loop, Web Audio gain graph
+  render/                    Frame evaluation (keyframes, speed, transitions → FramePlan; pure, tested),
+                             colour pipeline, text rasteriser, WebGL2 compositor, final-render requests
+  effects/                   Effect registry: parameters, ranges and defaults of every effect
   store/                     Zustand stores: project (document + history + autosave), timeline (view:
                              zoom, playhead, drag preview), playback (transport + monitor prefs), media,
                              selection, layout (persisted)
@@ -98,7 +109,7 @@ src/                         React frontend (UI only: no direct disk, process or
 src-tauri/                   Rust backend
   src/lib.rs                 Builder, startup (DB, workers), command registration
   src/commands/              Thin #[tauri::command] handlers
-  src/services/              FFprobe/FFmpeg runners, media import pipeline, preview proxy queue
+  src/services/              FFprobe/FFmpeg runners, media import pipeline, preview proxy queue, frame renderer
   src/db/                    SQLite connection, migrations, queries
   src/models/                Data types shared by DB, services and commands
   capabilities/default.json  Permissions granted to the main window
@@ -110,6 +121,7 @@ File-by-file guides:
 - [docs/media-module.md](docs/media-module.md): the media module and its commands
 - [docs/timeline-engine.md](docs/timeline-engine.md): the timeline engine, timebase, edit rules, undo and shortcuts
 - [docs/playback-engine.md](docs/playback-engine.md): preview/playback architecture, proxies, sync, testing and performance limits
+- [docs/effects-and-animation.md](docs/effects-and-animation.md): editing tools, keyframes, speed, the shared colour pipeline, the final renderer and the parity tests
 
 ## Security model
 
@@ -126,6 +138,10 @@ File-by-file guides:
 - **Input validation in Rust.** Imported paths are checked for existence, type (folders are refused) and an
   extension allowlist, then canonicalised. FFmpeg/FFprobe run without a shell, with fixed program names, a hard
   timeout and capped output.
+- **Rendering takes ids, not paths.** `render_frame` and `export_frame` receive an evaluated frame: numbers, media
+  asset ids (Rust looks up the original file) and text as PNG bytes. Every number is validated before it enters
+  the FFmpeg filter graph. "Export frame" opens the save dialog from Rust, so the window still has no save-dialog
+  or file-system permission.
 - **Strict CSP**, `freezePrototype` on, and `withGlobalTauri` off.
 
 ## Performance choices for modest hardware
@@ -142,8 +158,9 @@ File-by-file guides:
   Clips are memoised and the project is structurally shared, so an edit re-renders only the clips it changed.
   The playhead is its own layer and moving it doesn't re-render tracks.
 - Preview plays small proxies, not the originals, from a fixed pool of reusable media elements (never created per
-  clip). It draws only when something changes, or every frame while playing. Measured: about 20% of this
-  4-thread CPU while playing two overlapping 720p clips at ½ resolution, 0.1% idle. Limits are in
+  clip). It draws only when something changes, or every frame while playing, with WebGL2 (one pass per plain
+  layer; blur and sharpen add passes at the layer's size). Measured on this 4-thread CPU at ½ resolution: about
+  17% playing 720p video, 19% with blur, vignette, colour and rotation, 0.1% idle. Limits are in
   [docs/playback-engine.md](docs/playback-engine.md#performance-limitations).
 - Integer time math, and one copy of the clip map per edit. Dragging 50 selected clips in a 1,000-clip project costs
   about 3 ms of engine work per frame on this laptop.
@@ -153,5 +170,5 @@ File-by-file guides:
 1. ~~Media import: file dialog, FFprobe metadata, thumbnails, SQLite media table~~ ✔
 2. ~~Timeline engine: tracks, clips, move/trim/split, snapping, undo/redo, autosave in SQLite~~ ✔
 3. ~~Preview playback using proxy media (includes rendering text clips)~~ ✔
-4. Transitions, effects and keyframes UI (the data model already exists)
+4. ~~Editing tools: adjustments, text, effects, transitions, audio, keyframes, speed; final frame renderer~~ ✔
 5. Export through FFmpeg with progress reporting

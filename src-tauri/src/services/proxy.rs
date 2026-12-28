@@ -301,7 +301,7 @@ mod tests {
     fn import(db: &Db, dir: &Path, file: &Path) -> i64 {
         let kind = MediaKind::from_path(file).unwrap();
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        let a = media_repo::insert_processing(&*db.conn().unwrap(), DEFAULT_PROJECT_ID, &file.to_string_lossy(), &name, kind, 1).unwrap();
+        let a = media_repo::insert_processing(&db.conn().unwrap(), DEFAULT_PROJECT_ID, &file.to_string_lossy(), &name, kind, 1).unwrap();
         media_import::process_asset(db, &dir.join("thumbs"), a.id).unwrap();
         a.id
     }

@@ -9,7 +9,8 @@
  *   4. keep each element in sync with the clock (seek when far off, small
  *      playbackRate nudges when slightly off), holding the clock while a
  *      needed element is still loading;
- *   5. draw the layers bottom-to-top onto one canvas;
+ *   5. evaluate the frame (keyframes, effects, transitions, text animation;
+ *      src/render/evaluate.ts) and draw it with the WebGL2 compositor;
  *   6. write the playhead back to the timeline (a frame boundary).
  *
  * It only ever plays the proxies made by the backend; final export (a later
@@ -21,12 +22,18 @@ import { PREVIEW_RESOLUTIONS, usePlaybackStore } from "@/store/playbackStore";
 import { useProjectStore } from "@/store/projectStore";
 import { selectedClipIds, useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
-import type { MediaClip, Project, TextClip } from "@/timeline/model";
+import { evaluateFrame } from "@/render/evaluate";
+import { type FramePlan, type LayerPlan, sourceFrameMiddle } from "@/render/plan";
+import { measureText, rasterizeText } from "@/render/text";
+import { GlRenderer, type LayerSource } from "@/render/webgl";
+import type { MediaClip, Project } from "@/timeline/model";
+import { speedAt } from "@/timeline/speed";
 import { floorToFrame, ticksPerFrame, TICKS_PER_SECOND } from "@/timeline/time";
 import type { MediaAsset } from "@/types/media";
 import { resolutionFor } from "@/types/project";
 import { PlaybackClock } from "./clock";
-import { containRect, frameAt, mediaTimeAt, playbackRange, upcomingMediaClips, type Solo } from "./compositor";
+import { AudioGraph } from "./audioGraph";
+import { mediaTimeAt, playbackRange, upcomingMediaClips, type Solo } from "./compositor";
 import { ImageCache, MediaPool, type BindRequest, type Slot } from "./mediaPool";
 
 /** Pool sizes: enough for a few overlapping tracks plus the next clips. */
@@ -56,6 +63,20 @@ export interface EngineStats {
   lastDrawMs: number;
   held: boolean;
   canvas: { width: number; height: number };
+  renderer: "webgl2" | "unavailable";
+  /** RMS of the mixed audio output. */
+  audioLevel: number;
+  /** Layers of the last drawn frame whose media was still loading. */
+  pendingLayers: number;
+}
+
+interface Active {
+  slot: Slot;
+  clip: MediaClip;
+  mediaTime: number;
+  gain: number;
+  /** Clip speed at this instant (multiplies the global playback speed). */
+  rate: number;
 }
 
 type LayerState = "ok" | "preparing" | "unavailable" | "offline";
@@ -67,8 +88,11 @@ export class PlaybackEngine {
   private readonly audios: MediaPool;
   private readonly images: ImageCache;
   private readonly unsubscribe: (() => void)[] = [];
-  private ctx: CanvasRenderingContext2D | null = null;
+  private renderer: GlRenderer | null = null;
   private canvas: HTMLCanvasElement | null = null;
+  private readonly audio = new AudioGraph();
+  private readonly textCache = new Map<string, HTMLCanvasElement>();
+  private readonly placeholderCache = new Map<string, HTMLCanvasElement>();
   private raf = 0;
   private renderQueued = false;
   private lastWrittenPlayhead = -1;
@@ -76,6 +100,7 @@ export class PlaybackEngine {
   private holdReason: "loading" | "starting" | null = null;
   private seekWaitStarted: number | null = null;
   private framesDrawn = 0;
+  private pendingLayers = 0;
   private lastDrawMs = 0;
   private rangeEnd = 0;
   private assets = new Map<number, MediaAsset>();
@@ -131,15 +156,45 @@ export class PlaybackEngine {
 
   attach(canvas: HTMLCanvasElement): void {
     this.canvas = canvas;
-    this.ctx = canvas.getContext("2d", { alpha: false });
+    this.createRenderer();
+    canvas.addEventListener("webglcontextlost", this.onContextLost);
+    canvas.addEventListener("webglcontextrestored", this.onContextRestored);
     this.requestRender();
   }
 
   detach(canvas: HTMLCanvasElement): void {
     if (this.canvas === canvas) {
+      canvas.removeEventListener("webglcontextlost", this.onContextLost);
+      canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
+      this.renderer?.destroy();
+      this.renderer = null;
       this.canvas = null;
-      this.ctx = null;
     }
+  }
+
+  private createRenderer(): void {
+    if (!this.canvas) return;
+    try {
+      this.renderer = new GlRenderer(this.canvas);
+    } catch (e) {
+      console.error("Preview renderer unavailable:", e);
+      this.renderer = null;
+    }
+  }
+
+  private readonly onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.renderer = null;
+  };
+
+  private readonly onContextRestored = (): void => {
+    this.createRenderer();
+    this.requestRender();
+  };
+
+  /** Rendered RGBA at canvas pixels (dev/test diagnostics). */
+  samplePixels(points: [number, number][]): [number, number, number, number][] {
+    return this.renderer?.readPixels(points) ?? [];
   }
 
   destroy(): void {
@@ -148,6 +203,8 @@ export class PlaybackEngine {
     this.videos.destroy();
     this.audios.destroy();
     this.images.clear();
+    this.renderer?.destroy();
+    this.audio.close();
     this.host.remove();
   }
 
@@ -162,6 +219,9 @@ export class PlaybackEngine {
       lastDrawMs: this.lastDrawMs,
       held: this.clock.held,
       canvas: { width: this.canvas?.width ?? 0, height: this.canvas?.height ?? 0 },
+      renderer: this.renderer ? "webgl2" : "unavailable",
+      audioLevel: this.audio.level(),
+      pendingLayers: this.pendingLayers,
     };
   }
 
@@ -191,6 +251,7 @@ export class PlaybackEngine {
     // At (or past) the end, or outside the solo range: start from the beginning.
     if (t < range.start || t >= range.end - ticksPerFrame(project.settings.frameRate)) t = range.start;
     this.rangeEnd = range.end;
+    this.audio.resume();
     this.clock.setSpeed(usePlaybackStore.getState().speed);
     this.clock.start(t);
     this.holdStarted = null;
@@ -264,24 +325,58 @@ export class PlaybackEngine {
     return { url: null, state: "preparing" };
   }
 
+  /** Output size of the preview canvas. */
+  private outputSize(project: Project): { W: number; H: number } {
+    const out = resolutionFor(project.settings.aspectRatio);
+    const factor = PREVIEW_RESOLUTIONS[usePlaybackStore.getState().resolution];
+    return { W: Math.round(out.width * factor), H: Math.round(out.height * factor) };
+  }
+
+  private evaluate(project: Project, t: number, solo: Solo): FramePlan {
+    const { W, H } = this.outputSize(project);
+    return evaluateFrame(project, t, {
+      width: W,
+      height: H,
+      solo,
+      assetSize: (id) => {
+        const a = this.assets.get(id);
+        return a?.width && a.height ? { width: a.width, height: a.height } : null;
+      },
+      textSize: measureText,
+    });
+  }
+
   private renderAt(t: number, playing: boolean): void {
     const project = this.project();
     const solo = this.solo();
-    const spec = frameAt(project, t, solo);
+    const plan = this.evaluate(project, t, solo);
     const fps = project.settings.frameRate;
     // Paused: show the source frame under the middle of the timeline frame.
     const offset = playing ? 0 : ticksPerFrame(fps) / 2 / TICKS_PER_SECOND;
 
-    // 1. Bind elements: every active video clip (picture and/or sound), audio clips, and preloads.
+    // 1. What needs an element: video pictures (incl. a transition's outgoing clip) and sound.
+    const needs = new Map<string, { clip: MediaClip; time: number; gain: number }>();
+    for (const l of plan.layers) {
+      if (l.source.kind !== "video") continue;
+      const clip = project.clips[l.clipId];
+      if (clip && clip.kind === "video") needs.set(clip.id, { clip, time: l.source.time, gain: 0 });
+    }
+    for (const a of plan.audio) {
+      const clip = project.clips[a.clipId];
+      if (!clip || (clip.kind !== "video" && clip.kind !== "audio")) continue;
+      const n = needs.get(clip.id);
+      if (n) n.gain = a.gain;
+      else needs.set(clip.id, { clip, time: a.time, gain: a.gain });
+    }
     const videoReq: BindRequest[] = [];
     const audioReq: BindRequest[] = [];
-    for (const src of spec.audio) {
-      const { url } = this.urlFor(src.clip);
+    for (const { clip, time } of needs.values()) {
+      const { url } = this.urlFor(clip);
       if (!url) continue;
-      const r = { clipId: src.clip.id, url, time: src.mediaTime + offset, required: true };
-      (src.clip.kind === "video" ? videoReq : audioReq).push(r);
+      (clip.kind === "video" ? videoReq : audioReq).push({ clipId: clip.id, url, time: time + offset, required: true });
     }
     for (const clip of upcomingMediaClips(project, t, PRELOAD_TICKS, solo)) {
+      if (needs.has(clip.id)) continue;
       const { url } = this.urlFor(clip);
       if (!url) continue;
       const r = { clipId: clip.id, url, time: clip.sourceIn / TICKS_PER_SECOND, required: false };
@@ -292,27 +387,26 @@ export class PlaybackEngine {
 
     // 2. Sync.
     const speed = usePlaybackStore.getState().speed;
-    const active: { slot: Slot; clip: MediaClip; mediaTime: number; muted: boolean }[] = [];
-    for (const src of spec.audio) {
-      const slot = (src.clip.kind === "video" ? vSlots : aSlots).get(src.clip.id);
-      if (slot && !slot.failed) active.push({ slot, clip: src.clip, mediaTime: src.mediaTime, muted: src.muted });
+    const active: Active[] = [];
+    for (const { clip, time, gain } of needs.values()) {
+      const slot = (clip.kind === "video" ? vSlots : aSlots).get(clip.id);
+      if (slot && !slot.failed) active.push({ slot, clip, mediaTime: time, gain, rate: speedAt(clip, t - clip.start) });
     }
     if (playing) this.syncAllPlaying(active, speed);
-    else for (const a of active) this.syncPaused(a.slot, a.mediaTime + offset);
+    else for (const a of active) this.syncPaused(a.slot, sourceFrameMiddle(a.mediaTime + offset, this.assets.get(a.clip.assetId)?.frameRate));
 
     // Preloads: park at their first frame, paused and silent.
-    const activeIds = new Set(spec.audio.map((s) => s.clip.id));
     for (const [id, slot] of [...vSlots, ...aSlots]) {
-      if (activeIds.has(id) || slot.failed) continue;
+      if (needs.has(id) || slot.failed) continue;
       const req = videoReq.find((r) => r.clipId === id) ?? audioReq.find((r) => r.clipId === id);
       if (req) this.syncPaused(slot, req.time + ticksPerFrame(fps) / 2 / TICKS_PER_SECOND);
     }
 
     // 3. Paused: wait for pending seeks so the picture is exact (no half-updated composites).
     if (!playing) {
-      const pending = spec.layers.some((l) => {
-        if (l.kind !== "video") return false;
-        const s = vSlots.get(l.clip.id);
+      const pending = plan.layers.some((l) => {
+        if (l.source.kind !== "video") return false;
+        const s = vSlots.get(l.clipId);
         return !!s && !s.failed && (s.el.seeking || s.el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA);
       });
       if (pending) {
@@ -326,7 +420,7 @@ export class PlaybackEngine {
       this.seekWaitStarted = null;
     }
 
-    this.draw(project, spec.layers, vSlots);
+    this.draw(project, plan, vSlots);
   }
 
   /**
@@ -340,7 +434,7 @@ export class PlaybackEngine {
    *   and the resulting seeks restart decoding again and again.
    * - Otherwise: seek when far off, nudge the rate when slightly off.
    */
-  private syncAllPlaying(active: { slot: Slot; clip: MediaClip; mediaTime: number; muted: boolean }[], speed: number): void {
+  private syncAllPlaying(active: Active[], speed: number): void {
     const now = performance.now();
     for (const { slot } of active) {
       if (slot.starting !== null && !slot.el.paused && Math.abs(slot.el.currentTime - slot.starting) > 0.004) slot.starting = null;
@@ -361,10 +455,10 @@ export class PlaybackEngine {
     }
     if (holding && reason === "starting") {
       this.clock.hold(true);
-      for (const { slot, muted } of active) {
+      for (const { slot, gain, rate } of active) {
         slot.target = null;
-        slot.el.muted = muted;
-        slot.el.playbackRate = speed;
+        this.applyGain(slot.el, gain);
+        slot.el.playbackRate = speed * rate;
         if (slot.el.paused) {
           slot.starting = slot.el.currentTime;
           void slot.el.play().catch(() => undefined);
@@ -377,23 +471,37 @@ export class PlaybackEngine {
       const frozen = this.clock.time();
       this.clock.hold(false);
       if (wasStarting && reason === null && active.length > 0) {
-        // Re-anchor to the slowest element: t = start + (currentTime*600 - sourceIn).
+        // Re-anchor to the slowest element: t ≈ start + (currentTime*600 - sourceIn) / clip speed.
         const anchor = Math.min(
-          ...active.map(({ slot, clip }) => clip.start + slot.el.currentTime * TICKS_PER_SECOND - clip.sourceIn),
+          ...active.map(({ slot, clip, rate }) => clip.start + (slot.el.currentTime * TICKS_PER_SECOND - clip.sourceIn) / rate),
         );
         if (Math.abs(anchor - frozen) < HARD_SYNC * TICKS_PER_SECOND) this.clock.seek(anchor);
       }
     }
     const t = this.clock.time();
-    for (const { slot, clip, muted } of active) {
-      this.syncPlaying(slot, mediaTimeAt(clip, t), speed, muted);
+    for (const { slot, clip, gain } of active) {
+      this.syncPlaying(slot, mediaTimeAt(clip, t), speed * speedAt(clip, t - clip.start), gain);
     }
   }
 
-  private syncPlaying(slot: Slot, mediaTime: number, speed: number, muted: boolean): void {
+  /** Muted elements stay muted (no decode-to-graph cost); audible ones go through their gain node. */
+  private applyGain(el: HTMLMediaElement, gain: number): void {
+    if (gain <= 0) {
+      el.muted = true;
+      return;
+    }
+    try {
+      this.audio.setGain(el, gain);
+    } catch (e) {
+      console.warn("Audio routing failed; playing at element volume", e);
+    }
+    el.muted = false;
+  }
+
+  private syncPlaying(slot: Slot, mediaTime: number, speed: number, gain: number): void {
     const el = slot.el;
     slot.target = null;
-    el.muted = muted;
+    this.applyGain(el, gain);
     if (el.seeking) return;
     const drift = el.currentTime - mediaTime;
     if (Math.abs(drift) > HARD_SYNC) {
@@ -437,88 +545,83 @@ export class PlaybackEngine {
 
   // ---- drawing ---------------------------------------------------------------
 
-  private draw(project: Project, layers: ReturnType<typeof frameAt>["layers"], vSlots: Map<string, Slot>): void {
-    const canvas = this.canvas;
-    const ctx = this.ctx;
-    if (!canvas || !ctx) return;
-    const out = resolutionFor(project.settings.aspectRatio);
-    const factor = PREVIEW_RESOLUTIONS[usePlaybackStore.getState().resolution];
-    const W = Math.round(out.width * factor);
-    const H = Math.round(out.height * factor);
-    if (canvas.width !== W || canvas.height !== H) {
-      canvas.width = W;
-      canvas.height = H;
-    }
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, W, H);
-    ctx.imageSmoothingQuality = factor < 1 ? "low" : "medium";
-
-    for (const layer of layers) {
-      if (layer.kind === "text") {
-        drawText(ctx, layer.clip, W, H);
-        continue;
-      }
-      const { url, state } = this.urlFor(layer.clip);
-      const asset = this.assets.get(layer.clip.assetId);
-      if (layer.kind === "video") {
-        const slot = vSlots.get(layer.clip.id);
-        const el = slot?.el as HTMLVideoElement | undefined;
-        if (url && el && !slot?.failed && el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && el.videoWidth > 0) {
-          const r = containRect(el.videoWidth, el.videoHeight, W, H);
-          ctx.drawImage(el, r.x, r.y, r.w, r.h);
-        } else if (!url || slot?.failed) {
-          this.drawPlaceholder(ctx, slot?.failed ? "unavailable" : state, asset, W, H);
-        }
-      } else {
-        const img = url ? this.images.get(url) : null;
-        if (img) {
-          const r = containRect(img.naturalWidth, img.naturalHeight, W, H);
-          ctx.drawImage(img, r.x, r.y, r.w, r.h);
-        } else if (!url) {
-          this.drawPlaceholder(ctx, state, asset, W, H);
-        }
-      }
-    }
+  private draw(project: Project, plan: FramePlan, vSlots: Map<string, Slot>): void {
+    const renderer = this.renderer;
+    if (!renderer) return;
+    const unit = Math.min(plan.width, plan.height) / 1080;
+    let pending = 0;
+    renderer.render(plan, (l) => {
+      const src = this.sourceFor(project, l, vSlots, unit);
+      if (!src) pending++;
+      return src;
+    });
+    this.pendingLayers = pending;
     this.framesDrawn++;
   }
 
-  private drawPlaceholder(ctx: CanvasRenderingContext2D, state: LayerState, asset: MediaAsset | undefined, W: number, H: number): void {
-    const r = containRect(asset?.width ?? W, asset?.height ?? H, W, H);
-    ctx.fillStyle = "#16181d";
-    ctx.fillRect(r.x, r.y, r.w, r.h);
-    const progress = asset ? useMediaStore.getState().proxyProgress[asset.id] : undefined;
+  private sourceFor(project: Project, l: LayerPlan, vSlots: Map<string, Slot>, unit: number): LayerSource | null {
+    const src = l.source;
+    if (src.kind === "text") {
+      const key = `text:${unit.toFixed(4)}:${src.visibleChars}:${JSON.stringify(src.style)}`;
+      let canvas = this.textCache.get(key);
+      if (!canvas) {
+        canvas = document.createElement("canvas");
+        rasterizeText(canvas, src.style, src.visibleChars, unit);
+        this.textCache.set(key, canvas);
+        if (this.textCache.size > 24) this.textCache.delete(this.textCache.keys().next().value as string);
+      }
+      return { dynamic: false, key, el: canvas, width: canvas.width, height: canvas.height };
+    }
+    const clip = project.clips[l.clipId];
+    if (!clip || (clip.kind !== "video" && clip.kind !== "image")) return null;
+    const { url, state } = this.urlFor(clip);
+    if (src.kind === "video") {
+      const slot = vSlots.get(clip.id);
+      const el = slot?.el as HTMLVideoElement | undefined;
+      if (url && el && !slot?.failed && el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && el.videoWidth > 0) {
+        return { dynamic: true, el, width: el.videoWidth, height: el.videoHeight };
+      }
+      if (!url || slot?.failed) return this.placeholder(slot?.failed ? "unavailable" : state, clip.assetId);
+      return null;
+    }
+    const img = url ? this.images.get(url) : null;
+    if (img) return { dynamic: false, key: url as string, el: img, width: img.naturalWidth, height: img.naturalHeight };
+    return url ? null : this.placeholder(state, clip.assetId);
+  }
+
+  /** "Preparing / offline / unavailable" card at the asset's aspect ratio. */
+  private placeholder(state: LayerState, assetId: number): LayerSource {
+    const asset = this.assets.get(assetId);
+    const progress = useMediaStore.getState().proxyProgress[assetId];
     const label =
       state === "offline"
         ? "Media offline"
         : state === "unavailable"
           ? "Preview unavailable"
           : `Preparing preview${progress !== undefined ? ` ${Math.round(progress * 100)}%` : "…"}`;
-    ctx.fillStyle = state === "preparing" ? "#9aa0ab" : "#e5a54b";
-    ctx.font = `500 ${Math.max(10, Math.round(Math.min(W, H) / 24))}px system-ui, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2);
+    const key = `ph:${assetId}:${label}`;
+    let canvas = this.placeholderCache.get(key);
+    if (!canvas) {
+      const w = 640;
+      const h = Math.max(1, Math.round(asset?.width && asset.height ? (w * asset.height) / asset.width : (w * 9) / 16));
+      canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.fillStyle = "#16181d";
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = state === "preparing" ? "#9aa0ab" : "#e5a54b";
+        ctx.font = `500 ${Math.round(Math.min(w, h) / 12)}px system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, w / 2, h / 2);
+      }
+      this.placeholderCache.set(key, canvas);
+      if (this.placeholderCache.size > 16) this.placeholderCache.delete(this.placeholderCache.keys().next().value as string);
+    }
+    return { dynamic: false, key, el: canvas, width: canvas.width, height: canvas.height };
   }
-}
-
-/** Text overlay: centred, multi-line, sized relative to a 1080 px short side. */
-export function drawText(ctx: CanvasRenderingContext2D, clip: TextClip, W: number, H: number): void {
-  const { content, fontSize, color, bold } = clip.text;
-  const size = Math.max(1, fontSize * (Math.min(W, H) / 1080));
-  ctx.font = `${bold ? 700 : 400} ${size}px system-ui, "Segoe UI", sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const lines = content.split("\n");
-  const lineHeight = size * 1.2;
-  const top = H / 2 - ((lines.length - 1) * lineHeight) / 2;
-  ctx.lineJoin = "round";
-  ctx.lineWidth = Math.max(1, size / 12);
-  ctx.strokeStyle = "rgba(0,0,0,0.6)";
-  ctx.fillStyle = color;
-  lines.forEach((line, i) => {
-    ctx.strokeText(line, W / 2, top + i * lineHeight);
-    ctx.fillText(line, W / 2, top + i * lineHeight);
-  });
 }
 
 /**

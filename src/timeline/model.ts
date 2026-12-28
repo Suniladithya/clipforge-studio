@@ -31,21 +31,51 @@ export interface Track {
 }
 
 export type EasingCurve = "linear" | "hold" | "easeIn" | "easeOut" | "easeInOut";
+export const EASINGS: readonly EasingCurve[] = ["linear", "hold", "easeIn", "easeOut", "easeInOut"];
 
 export interface Keyframe {
   /** Clip-relative ticks. */
   time: number;
   value: number;
+  /** Curve of the segment that starts at this keyframe. */
   easing: EasingCurve;
 }
 
-/** A numeric parameter that may be animated with keyframes. */
+/**
+ * A numeric parameter that may be animated. Without keyframes it is `value`;
+ * with keyframes it is interpolated between them and holds the first/last
+ * keyframe's value before/after them.
+ */
 export interface AnimatedValue {
   value: number;
   keyframes: Keyframe[];
 }
 
-export type EffectType = "opacity" | "volume" | "brightness" | "contrast" | "saturation" | "blur" | "speed";
+/**
+ * Built-in clip parameters (all animatable). Missing entries mean the default
+ * (see src/effects/registry.ts). Units:
+ *  - x, y: offset of the clip's centre from the frame centre, as a fraction of the frame width/height
+ *  - scale: 1 = fitted inside the frame ("contain"); rotation: degrees clockwise; opacity: 0..1
+ *  - brightness, contrast, saturation, temperature, tint: -1..1 (0 = unchanged); exposure: stops
+ *  - volume: linear gain 0..2; speed: playback rate 0.1..4 (media clips)
+ */
+export type ClipParam =
+  | "x"
+  | "y"
+  | "scale"
+  | "rotation"
+  | "opacity"
+  | "brightness"
+  | "contrast"
+  | "saturation"
+  | "temperature"
+  | "tint"
+  | "exposure"
+  | "volume"
+  | "speed";
+
+export type EffectType = "blur" | "sharpen" | "grayscale" | "sepia" | "vignette" | "glitch" | "zoom";
+export const EFFECT_TYPES: readonly EffectType[] = ["blur", "sharpen", "grayscale", "sepia", "vignette", "glitch", "zoom"];
 
 export interface Effect {
   id: string;
@@ -54,13 +84,31 @@ export interface Effect {
   params: Record<string, AnimatedValue>;
 }
 
-export type TransitionType = "crossfade" | "dipToBlack" | "wipeLeft" | "slideLeft";
+export type TransitionType = "fade" | "dissolve" | "slide" | "zoom" | "wipe";
+export const TRANSITION_TYPES: readonly TransitionType[] = ["fade", "dissolve", "slide", "zoom", "wipe"];
+export type Direction = "left" | "right" | "up" | "down";
+export const DIRECTIONS: readonly Direction[] = ["left", "right", "up", "down"];
 
+/**
+ * Transition at a clip edge. `transitionIn` on a clip that directly follows
+ * another on the same track transitions from that clip (which continues into
+ * its source handle); otherwise it transitions from transparent.
+ */
 export interface Transition {
   id: string;
   type: TransitionType;
   /** Ticks. */
   duration: number;
+  /** Slide/wipe direction of movement. */
+  direction: Direction;
+}
+
+/** Fractions of the source cut from each side (non-destructive crop). */
+export interface Crop {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
 }
 
 export type ClipKind = "video" | "audio" | "image" | "text";
@@ -73,9 +121,22 @@ interface ClipBase {
   start: number;
   /** Length on the timeline, ticks (at least one frame). */
   duration: number;
+  /** Built-in parameters; a missing key is the default value. */
+  params: Partial<Record<ClipParam, AnimatedValue>>;
+  crop: Crop;
+  flipH: boolean;
+  flipV: boolean;
+  /** Applied in list order. */
   effects: Effect[];
   transitionIn: Transition | null;
   transitionOut: Transition | null;
+}
+
+export interface AudioSettings {
+  /** Ticks. */
+  fadeIn: number;
+  fadeOut: number;
+  muted: boolean;
 }
 
 /** A clip that plays part of an imported media file. */
@@ -86,13 +147,40 @@ export interface MediaClip extends ClipBase {
   sourceIn: number;
   /** Length of the source in ticks; null for still images (no limit). */
   sourceDuration: number | null;
+  audio: AudioSettings;
+}
+
+export type TextAlign = "left" | "center" | "right";
+export type TextAnimationType = "none" | "fade" | "slideUp" | "pop" | "typewriter";
+export const TEXT_ANIMATIONS: readonly TextAnimationType[] = ["none", "fade", "slideUp", "pop", "typewriter"];
+
+export interface TextAnimation {
+  type: TextAnimationType;
+  /** Ticks. */
+  duration: number;
 }
 
 export interface TextStyle {
   content: string;
+  fontFamily: string;
+  /** Pixels at a 1080 px short side. */
   fontSize: number;
   color: string;
   bold: boolean;
+  italic: boolean;
+  align: TextAlign;
+  /** Box behind the text, or null. "#rrggbbaa" or "#rrggbb". */
+  background: string | null;
+  outlineColor: string;
+  /** Pixels at 1080; 0 = none. */
+  outlineWidth: number;
+  shadowColor: string;
+  /** Pixels at 1080; 0 = none. */
+  shadowBlur: number;
+  shadowX: number;
+  shadowY: number;
+  animIn: TextAnimation;
+  animOut: TextAnimation;
 }
 
 export interface TextClip extends ClipBase {
@@ -102,7 +190,7 @@ export interface TextClip extends ClipBase {
 
 export type Clip = MediaClip | TextClip;
 
-export const PROJECT_SCHEMA_VERSION = 1;
+export const PROJECT_SCHEMA_VERSION = 2;
 
 export interface Project {
   schemaVersion: typeof PROJECT_SCHEMA_VERSION;
@@ -113,10 +201,6 @@ export interface Project {
   clips: Record<string, Clip>;
 }
 
-/** Source "out" point (exclusive), ticks. */
-export function sourceOut(clip: MediaClip): number {
-  return clip.sourceIn + clip.duration;
-}
 
 export function clipEnd(clip: Clip): number {
   return clip.start + clip.duration;
