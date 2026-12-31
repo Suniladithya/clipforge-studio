@@ -1,8 +1,19 @@
 import { create } from "zustand";
-import { importMedia, listMedia, pickMediaFiles, removeMedia, retryMedia, retryProxy } from "@/lib/tauri/commands";
+import {
+  importMedia,
+  listMedia,
+  pickMediaFiles,
+  relinkFolder,
+  relinkMedia,
+  removeMedia,
+  requestReverse,
+  retryMedia,
+  retryProxy,
+} from "@/lib/tauri/commands";
 import type { MediaAsset, MediaKind, RejectedFile } from "@/types/media";
 import { errorMessage } from "@/types/system";
 import { useSelectionStore } from "./selectionStore";
+import { useWaveformStore } from "./waveformStore";
 
 export type KindFilter = "all" | MediaKind;
 
@@ -22,6 +33,16 @@ export interface ImportBatch {
 interface MediaState {
   assets: MediaAsset[];
   loaded: boolean;
+  /** The open project's id: events for other projects' assets are ignored. */
+  projectId: number | null;
+  /** Switches to another project's library (reloads it). */
+  setProject: (id: number) => Promise<void>;
+  /** Asks for a missing file's new location. Resolves true if relinked. */
+  relink: (id: number) => Promise<boolean>;
+  /** Asks for a folder and relinks the missing files found in it. Resolves the count relinked, or null if cancelled. */
+  relinkFolder: () => Promise<{ relinked: number; notFound: number } | null>;
+  /** Makes sure the reversed preview copy of an asset exists (or is being made). */
+  ensureReversed: (id: number) => void;
   batch: ImportBatch | null;
   notices: Notice[];
   query: string;
@@ -71,6 +92,7 @@ export const useMediaStore = create<MediaState>()((set, get) => {
   return {
     assets: [],
     loaded: false,
+    projectId: null,
     batch: null,
     notices: [],
     query: "",
@@ -87,6 +109,56 @@ export const useMediaStore = create<MediaState>()((set, get) => {
         set({ loaded: true });
         fail("Could not load the media library", err);
       }
+    },
+
+    setProject: async (id) => {
+      if (get().projectId === id && get().loaded) return;
+      set({ projectId: id, assets: [], loaded: false, batch: null, proxyProgress: {} });
+      await get().load();
+    },
+
+    relink: async (id) => {
+      try {
+        const asset = await relinkMedia(id);
+        if (!asset) return false;
+        useWaveformStore.getState().forget(id);
+        set((s) => ({
+          assets: s.assets.map((a) => (a.id === id ? asset : a)),
+          batch: { total: (s.batch?.total ?? 0) + 1, done: s.batch?.done ?? 0 },
+        }));
+        return true;
+      } catch (err) {
+        fail("Could not relink the file", err);
+        return false;
+      }
+    },
+
+    relinkFolder: async () => {
+      try {
+        const r = await relinkFolder();
+        if (!r) return null;
+        const byId = new Map(r.relinked.map((a) => [a.id, a]));
+        r.relinked.forEach((a) => useWaveformStore.getState().forget(a.id));
+        set((s) => ({
+          assets: s.assets.map((a) => byId.get(a.id) ?? a),
+          batch: r.relinked.length > 0 ? { total: (s.batch?.total ?? 0) + r.relinked.length, done: s.batch?.done ?? 0 } : s.batch,
+        }));
+        return { relinked: r.relinked.length, notFound: r.notFound.length };
+      } catch (err) {
+        fail("Could not search the folder", err);
+        return null;
+      }
+    },
+
+    ensureReversed: (id) => {
+      const a = get().assets.find((x) => x.id === id);
+      if (!a || a.kind === "image" || a.reverseStatus === "pending" || a.reverseStatus === "processing") return;
+      if (a.reverseStatus === "ready" && a.reversePath) return;
+      // Mark it requested right away so repeated renders don't ask again.
+      set((s) => ({ assets: s.assets.map((x) => (x.id === id ? { ...x, reverseStatus: "pending" } : x)) }));
+      requestReverse(id)
+        .then((asset) => get().applyUpdate(asset))
+        .catch((err: unknown) => fail("Could not prepare reversed playback", err));
     },
 
     importPaths: async (paths) => {
@@ -156,6 +228,7 @@ export const useMediaStore = create<MediaState>()((set, get) => {
     applyUpdate: (asset) =>
       set((s) => {
         if (removedIds.has(asset.id)) return {};
+        if (s.projectId !== null && asset.projectId !== s.projectId) return {};
         const index = s.assets.findIndex((a) => a.id === asset.id);
         const wasProcessing = index === -1 || s.assets[index]?.status === "processing";
         const assets =
@@ -166,7 +239,8 @@ export const useMediaStore = create<MediaState>()((set, get) => {
           batch = done >= batch.total ? null : { ...batch, done };
         }
         let proxyProgress = s.proxyProgress;
-        if (asset.proxyStatus !== "processing" && asset.id in proxyProgress) {
+        const encoding = asset.proxyStatus === "processing" || asset.reverseStatus === "processing";
+        if (!encoding && asset.id in proxyProgress) {
           const { [asset.id]: _done, ...rest } = proxyProgress;
           proxyProgress = rest;
         }

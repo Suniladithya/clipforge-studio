@@ -4,11 +4,12 @@ import { ExportDialog } from "@/features/export/ExportDialog";
 import { ExportStatus } from "@/features/export/ExportStatus";
 import { useExportBridge } from "@/features/export/useExportBridge";
 import { InspectorPanel } from "@/features/inspector/InspectorPanel";
-import { MediaLibraryPanel } from "@/features/media-library/MediaLibraryPanel";
 import { PreviewPanel } from "@/features/preview/PreviewPanel";
+import { ProjectDialogs } from "@/features/project/ProjectDialogs";
 import { ProjectLoadNotice } from "@/features/project/ProjectLoadNotice";
 import { useProjectBridge } from "@/features/project/useProjectBridge";
 import { StatusBar } from "@/features/status-bar/StatusBar";
+import { LeftPanel } from "@/features/subtitles/LeftPanel";
 import { AssetDragGhost } from "@/features/timeline/TimelineOverlays";
 import { TimelinePanel } from "@/features/timeline/TimelinePanel";
 import { TopBar } from "@/features/topbar/TopBar";
@@ -21,7 +22,7 @@ export function App() {
     <>
       <EditorLayout
         topBar={<TopBar />}
-        left={<MediaLibraryPanel />}
+        left={<LeftPanel />}
         center={<PreviewPanel />}
         right={<InspectorPanel />}
         bottom={<TimelinePanel />}
@@ -32,6 +33,7 @@ export function App() {
       <AssetDragGhost />
       <ExportDialog />
       <ExportStatus />
+      <ProjectDialogs />
     </>
   );
 }

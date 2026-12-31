@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { EmptyState, Icon, IconButton, Notice, Panel, PanelHeader, ScrollArea } from "@/components/ui";
 import { isTauri } from "@/lib/tauri/commands";
 import { useMediaStore } from "@/store/mediaStore";
@@ -7,7 +7,7 @@ import { MediaGrid } from "./MediaGrid";
 import { MediaToolbar } from "./MediaToolbar";
 import { useMediaBridge } from "./useMediaBridge";
 
-export const MediaLibraryPanel = memo(function MediaLibraryPanel() {
+export const MediaLibraryPanel = memo(function MediaLibraryPanel({ tabs, hidden = false }: { tabs?: ReactNode; hidden?: boolean }) {
   useMediaBridge();
   const pickAndImport = useMediaStore((s) => s.pickAndImport);
   const notices = useMediaStore((s) => s.notices);
@@ -16,10 +16,11 @@ export const MediaLibraryPanel = memo(function MediaLibraryPanel() {
   const desktop = isTauri();
 
   return (
-    <Panel label="Media library" className="relative h-full">
+    <Panel label="Media library" className={hidden ? "hidden" : "relative h-full"}>
       <PanelHeader
         title="Media"
         icon="film"
+        tabs={tabs}
         actions={
           <IconButton
             icon="import"

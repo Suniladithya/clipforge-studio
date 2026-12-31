@@ -12,7 +12,11 @@ import {
   type ExportDestination,
   type ExportSettings,
   startExport,
+  writeExportSubtitles,
 } from "@/lib/tauri/commands";
+import { formatSrt } from "@/timeline/srt";
+import { exportCues, subtitleTracks } from "@/timeline/subtitles";
+import type { Project } from "@/timeline/model";
 import {
   type ExportFinishedEvent,
   type ExportProgressEvent,
@@ -39,6 +43,10 @@ export interface ExportOptions {
   channels: 1 | 2;
   encoder: "x264" | "qsv";
   speed: "fast" | "balanced" | "quality";
+  /** Draw subtitle tracks into the video. */
+  burnSubtitles: boolean;
+  /** Also write the subtitles as `<video>.srt` next to the export. */
+  srtSidecar: boolean;
 }
 
 export const DEFAULT_OPTIONS: ExportOptions = {
@@ -50,7 +58,37 @@ export const DEFAULT_OPTIONS: ExportOptions = {
   channels: 2,
   encoder: "x264",
   speed: "balanced",
+  burnSubtitles: true,
+  srtSidecar: false,
 };
+
+/** Export settings read from a project file: unknown or invalid fields keep the defaults. */
+export function parseExportOptions(v: unknown): ExportOptions | null {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const pick = <T,>(key: keyof ExportOptions, ok: (x: unknown) => x is T, fallback: T): T => (ok(o[key]) ? (o[key] as T) : fallback);
+  const among =
+    <T,>(list: readonly T[]) =>
+    (x: unknown): x is T =>
+      list.includes(x as T);
+  const d = DEFAULT_OPTIONS;
+  const isBool = (x: unknown): x is boolean => typeof x === "boolean";
+  return {
+    resolution: pick("resolution", among(["720p", "1080p"] as const), d.resolution),
+    fps: o.fps === null ? null : pick("fps", among([24, 25, 30, 50, 60] as const), d.fps),
+    videoMbps:
+      typeof o.videoMbps === "number" && Number.isFinite(o.videoMbps) && o.videoMbps >= 0.5 && o.videoMbps <= 100
+        ? o.videoMbps
+        : null,
+    audioBitrate: pick("audioBitrate", among([96, 128, 160, 192, 256, 320] as const), d.audioBitrate),
+    sampleRate: pick("sampleRate", among([44100, 48000] as const), d.sampleRate),
+    channels: pick("channels", among([1, 2] as const), d.channels),
+    encoder: pick("encoder", among(["x264", "qsv"] as const), d.encoder),
+    speed: pick("speed", among(["fast", "balanced", "quality"] as const), d.speed),
+    burnSubtitles: pick("burnSubtitles", isBool, d.burnSubtitles),
+    srtSidecar: pick("srtSidecar", isBool, d.srtSidecar),
+  };
+}
 
 /** Output size for an aspect ratio at a 720 or 1080 px short side (always even). */
 export function exportSize(ratio: AspectRatio, resolution: ExportResolution): { width: number; height: number } {
@@ -102,6 +140,22 @@ interface ExportState {
 }
 
 let abort: AbortController | null = null;
+/** SRT text to write next to the video when the export finishes. */
+let sidecar: string | null = null;
+
+/** The project as exported: subtitle tracks hidden unless they are burned in. */
+export function projectForExport(project: Project, options: ExportOptions): Project {
+  if (options.burnSubtitles || !project.tracks.some((t) => t.subtitles)) return project;
+  return { ...project, tracks: project.tracks.map((t) => (t.subtitles ? { ...t, hidden: true } : t)) };
+}
+
+/** Every visible subtitle track's cues, in time order, as SRT. Null when there are none. */
+export function subtitlesSrt(project: Project): string | null {
+  const cues = subtitleTracks(project)
+    .filter((t) => !t.hidden)
+    .flatMap((t) => exportCues(project, t.id));
+  return cues.length > 0 ? formatSrt(cues) : null;
+}
 
 /** Resolved output parameters for the current project. */
 export function resolveOptions(o: ExportOptions, ratio: AspectRatio, projectFps: FrameRate) {
@@ -137,7 +191,9 @@ export const useExportStore = create<ExportState>()(
       start: async () => {
         const { destination, options, job } = get();
         if (!destination || job) return;
-        const project = useProjectStore.getState().project;
+        const edited = useProjectStore.getState().project;
+        const project = projectForExport(edited, options);
+        sidecar = options.srtSidecar ? subtitlesSrt(edited) : null;
         const assets = new Map(useMediaStore.getState().assets.map((a) => [a.id, a]));
         const out = resolveOptions(options, project.settings.aspectRatio, project.settings.frameRate);
         const count = timelineFrameCount(project, out.fps);
@@ -210,6 +266,11 @@ export const useExportStore = create<ExportState>()(
     {
       name: "clipforge.export",
       partialize: (s) => ({ options: s.options }),
+      // Options saved by older versions lack newer fields.
+      merge: (persisted, current) => {
+        const p = persisted as { options?: unknown } | undefined;
+        return { ...current, options: parseExportOptions(p?.options) ?? current.options };
+      },
     },
   ),
 );
@@ -235,6 +296,13 @@ function onProgress(e: ExportProgressEvent): void {
 }
 
 function onFinished(e: ExportFinishedEvent): void {
+  const srt = sidecar;
+  sidecar = null;
+  if (e.status === "done" && srt !== null) {
+    writeExportSubtitles(e.jobId, srt).catch((err: unknown) =>
+      useExportStore.setState({ error: `The video was saved, but the subtitle file could not be written: ${errorMessage(err)}` }),
+    );
+  }
   useExportStore.setState((s) => ({
     job: null,
     result: { ...e, fileName: s.job?.fileName ?? e.path?.split(/[\\/]/).pop() ?? "video.mp4" },

@@ -17,6 +17,9 @@
 //!
 //! One worker thread, so proxy encoding never competes with more than one
 //! FFmpeg import job on a 4-thread CPU.
+//!
+//! The same worker makes *reversed* proxies on demand (when a clip is set to
+//! play in reverse): the proxy reversed in chunks, see `services::reverse`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -30,7 +33,7 @@ use super::media_import::AssetNotifier;
 use super::process::{self, CANCELLED, FFMPEG};
 use crate::db::{media_repo, Db};
 use crate::error::{AppError, AppResult};
-use crate::models::media::{MediaAsset, MediaKind, MediaStatus, ProxyStatus};
+use crate::models::media::{MediaAsset, MediaKind, MediaStatus, ProxyStatus, ReverseStatus};
 
 pub const MAX_PROXY_WIDTH: u32 = 1280;
 pub const MAX_PROXY_HEIGHT: u32 = 720;
@@ -41,7 +44,7 @@ type CurrentJob = Arc<Mutex<Option<(i64, Arc<AtomicBool>)>>>;
 pub struct ProxyService {
     db: Db,
     dir: PathBuf,
-    queue: Sender<i64>,
+    queue: Sender<Job>,
     /// The asset being encoded right now and its cancel flag.
     current: CurrentJob,
 }
@@ -49,7 +52,7 @@ pub struct ProxyService {
 impl ProxyService {
     pub fn start(db: Db, dir: PathBuf, notifier: Arc<dyn AssetNotifier>) -> AppResult<Arc<Self>> {
         std::fs::create_dir_all(&dir)?;
-        let (tx, rx) = mpsc::channel::<i64>();
+        let (tx, rx) = mpsc::channel::<Job>();
         let current: CurrentJob = Arc::new(Mutex::new(None));
         {
             let (db, dir, current) = (db.clone(), dir.clone(), current.clone());
@@ -62,7 +65,24 @@ impl ProxyService {
     }
 
     pub fn enqueue(&self, id: i64) {
-        let _ = self.queue.send(id);
+        let _ = self.queue.send(Job::Proxy(id));
+    }
+
+    /// Asks for the reversed playback copy of an asset. Returns at once; the
+    /// asset updates (event) when it is ready.
+    pub fn request_reverse(&self, id: i64) -> AppResult<MediaAsset> {
+        let conn = self.db.conn()?;
+        let asset = media_repo::get(&conn, id)?.ok_or_else(|| AppError::NotFound(format!("media asset {id}")))?;
+        if asset.kind == MediaKind::Image {
+            return Err(AppError::InvalidInput("pictures can't be reversed".into()));
+        }
+        let ready = asset.reverse_status == ReverseStatus::Ready && asset.reverse_path.as_deref().is_some_and(|p| Path::new(p).is_file());
+        if !ready && !matches!(asset.reverse_status, ReverseStatus::Pending | ReverseStatus::Processing) {
+            media_repo::set_reverse_status(&conn, id, ReverseStatus::Pending, None)?;
+            let _ = self.queue.send(Job::Reverse(id));
+        }
+        drop(conn);
+        media_repo::get(&*self.db.conn()?, id)?.ok_or_else(|| AppError::NotFound(format!("media asset {id}")))
     }
 
     /// Queues every ready asset that has no usable proxy (first run after
@@ -73,7 +93,11 @@ impl ProxyService {
             media_repo::set_proxy_status(&*self.db.conn()?, id, ProxyStatus::Pending, None)?;
             self.enqueue(id);
         }
-        Ok(ids.len())
+        let reverse = media_repo::ids_needing_reverse(&*self.db.conn()?)?;
+        for &id in &reverse {
+            let _ = self.queue.send(Job::Reverse(id));
+        }
+        Ok(ids.len() + reverse.len())
     }
 
     /// Re-queues one asset (after a proxy error).
@@ -111,14 +135,35 @@ impl ProxyService {
     }
 }
 
-fn worker_loop(db: &Db, dir: &Path, rx: &Receiver<i64>, current: &CurrentJob, notifier: &dyn AssetNotifier) {
-    while let Ok(id) = rx.recv() {
+enum Job {
+    Proxy(i64),
+    Reverse(i64),
+}
+
+fn worker_loop(db: &Db, dir: &Path, rx: &Receiver<Job>, current: &CurrentJob, notifier: &dyn AssetNotifier) {
+    while let Ok(job) = rx.recv() {
+        let id = match job {
+            Job::Proxy(id) | Job::Reverse(id) => id,
+        };
         let flag = Arc::new(AtomicBool::new(false));
         if let Ok(mut c) = current.lock() {
             *c = Some((id, flag.clone()));
         }
-        match make_proxy(db, dir, id, &flag, notifier) {
-            Ok(Some(asset)) => notifier.asset_updated(&asset),
+        let result = match job {
+            Job::Proxy(id) => make_proxy(db, dir, id, &flag, notifier),
+            Job::Reverse(id) => make_reverse(db, dir, id, &flag, notifier),
+        };
+        match result {
+            Ok(Some(asset)) => {
+                // Announce this result first: the reversal below sends newer states of the same asset.
+                notifier.asset_updated(&asset);
+                // A reversal asked for before the proxy existed (e.g. after relinking).
+                if asset.proxy_status == ProxyStatus::Ready && asset.reverse_status == ReverseStatus::Pending {
+                    if let Job::Proxy(id) = job {
+                        reverse_after_proxy(db, dir, id, &flag, notifier);
+                    }
+                }
+            }
             Ok(None) => {}
             Err(e) => eprintln!("[proxy] asset {id}: {e}"),
         }
@@ -264,6 +309,65 @@ pub(crate) fn make_proxy(
                     let _ = std::fs::remove_file(old);
                 }
             }
+            media_repo::get(&conn, id)
+        }
+    }
+}
+
+fn reverse_after_proxy(db: &Db, dir: &Path, id: i64, flag: &AtomicBool, notifier: &dyn AssetNotifier) {
+    match make_reverse(db, dir, id, flag, notifier) {
+        Ok(Some(a)) => notifier.asset_updated(&a),
+        Ok(None) => {}
+        Err(e) => eprintln!("[proxy] reverse of asset {id}: {e}"),
+    }
+}
+
+/// Makes the reversed playback copy from the asset's proxy.
+pub(crate) fn make_reverse(db: &Db, dir: &Path, id: i64, cancel: &AtomicBool, notifier: &dyn AssetNotifier) -> AppResult<Option<MediaAsset>> {
+    let Some(asset) = media_repo::get(&*db.conn()?, id)? else { return Ok(None) };
+    if asset.reverse_status == ReverseStatus::Ready && asset.reverse_path.as_deref().is_some_and(|p| Path::new(p).is_file()) {
+        return Ok(None);
+    }
+    let proxy = match (&asset.proxy_status, &asset.proxy_path) {
+        (ProxyStatus::Ready, Some(p)) if Path::new(p).is_file() => PathBuf::from(p),
+        _ => return Ok(None), // made once the proxy is ready (see worker_loop)
+    };
+    media_repo::set_reverse_status(&*db.conn()?, id, ReverseStatus::Processing, None)?;
+    if let Some(a) = media_repo::get(&*db.conn()?, id)? {
+        notifier.asset_updated(&a);
+    }
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let work = dir.join(format!("rev-{id}-{stamp}"));
+    let tmp = work.join("out.mp4");
+    let dest = dir.join(format!("{id}-{stamp}-rev.{}", if asset.kind == MediaKind::Audio { "m4a" } else { "mp4" }));
+    let result = super::reverse::reverse_proxy(&proxy, &tmp, &work, cancel, |p| notifier.proxy_progress(id, p as f32));
+    let outcome = result.and_then(|span| {
+        std::fs::rename(&tmp, &dest)?;
+        Ok(span)
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    let conn = db.conn()?;
+    match outcome {
+        Ok(span) => match media_repo::set_reverse_ready(&conn, id, &dest.to_string_lossy(), span)? {
+            None => {
+                let _ = std::fs::remove_file(&dest);
+                Ok(None)
+            }
+            Some(previous) => {
+                if let Some(old) = previous.map(PathBuf::from) {
+                    if old != dest && old.starts_with(dir) {
+                        let _ = std::fs::remove_file(old);
+                    }
+                }
+                media_repo::get(&conn, id)
+            }
+        },
+        Err(AppError::Internal(m)) if m == CANCELLED => {
+            media_repo::set_reverse_status(&conn, id, ReverseStatus::Pending, None)?;
+            Ok(None)
+        }
+        Err(e) => {
+            media_repo::set_reverse_status(&conn, id, ReverseStatus::Error, Some(&format!("Could not make the reversed preview: {e}")))?;
             media_repo::get(&conn, id)
         }
     }

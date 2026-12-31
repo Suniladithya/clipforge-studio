@@ -29,6 +29,12 @@ export interface MediaAsset {
   /** Playback copy in the app cache (the editor never plays originals). */
   proxyPath: string | null;
   proxyError: string | null;
+  /** Reversed playback copy, made on demand for reversed clips. */
+  reverseStatus: "none" | "pending" | "processing" | "ready" | "error";
+  reversePath: string | null;
+  /** Seconds: time in the reversed copy = reverseSpan − time in the source. */
+  reverseSpan: number | null;
+  reverseError: string | null;
   /** The original file is no longer at `filePath`. */
   missing: boolean;
 }

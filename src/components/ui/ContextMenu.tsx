@@ -32,6 +32,11 @@ export function openContextMenu(e: ReactMouseEvent, items: MenuItem[]): void {
   useMenuStore.setState({ menu: { x: e.clientX, y: e.clientY, items } });
 }
 
+/** Opens a menu at a point (e.g. under a menu button). */
+export function openMenuAt(x: number, y: number, items: MenuItem[]): void {
+  useMenuStore.setState({ menu: { x, y, items } });
+}
+
 /** Renders the open context menu. Mount once, near the app root. */
 export function ContextMenuHost() {
   const menu = useMenuStore((s) => s.menu);

@@ -3,7 +3,7 @@
  * playback rate along the clip and may be keyframed (a speed ramp). The
  * source time shown at clip-relative time u is
  *
- *     sourceIn + ∫₀ᵘ speed(v) dv
+ *     sourceIn + ∫₀ᵘ speed(v) dv        (sourceIn − ∫ for a reversed clip)
  *
  * Outside the keyframes the speed holds, so the integral extends linearly
  * past both edges (used when a clip is trimmed outwards).
@@ -60,14 +60,37 @@ export function sourceSpan(clip: MediaClip): number {
   return clip.kind === "image" ? clip.duration : sourceOffset(clip, clip.duration);
 }
 
-/** Source "out" point (exclusive), ticks. */
+/** +1 forwards, −1 for a reversed clip. */
+export function direction(clip: MediaClip): 1 | -1 {
+  return clip.reversed && clip.kind !== "image" ? -1 : 1;
+}
+
+/** Source "out" point, ticks: where playback ends (below `sourceIn` for a reversed clip). */
 export function sourceOut(clip: MediaClip): number {
-  return clip.sourceIn + Math.round(sourceSpan(clip));
+  return clip.sourceIn + direction(clip) * Math.round(sourceSpan(clip));
+}
+
+/** The source range the clip uses, [lo, hi) in ticks. */
+export function sourceRange(clip: MediaClip): [number, number] {
+  const out = sourceOut(clip);
+  return clip.sourceIn <= out ? [clip.sourceIn, out] : [out, clip.sourceIn];
 }
 
 /** Source time (ticks, fractional) at clip-relative time u. */
 export function sourceTimeAt(clip: MediaClip, u: number): number {
-  return clip.sourceIn + sourceOffset(clip, u);
+  return clip.sourceIn + direction(clip) * sourceOffset(clip, u);
+}
+
+/** Source ticks available from `sourceIn` in the playing direction. */
+export function sourceAvailable(clip: MediaClip): number {
+  if (clip.sourceDuration === null) return Infinity;
+  return direction(clip) > 0 ? clip.sourceDuration - clip.sourceIn : clip.sourceIn;
+}
+
+/** Source ticks available *before* `sourceIn` (for extending the clip's start). */
+export function sourceBehind(clip: MediaClip): number {
+  if (clip.sourceDuration === null) return Infinity;
+  return direction(clip) > 0 ? clip.sourceIn : clip.sourceDuration - clip.sourceIn;
 }
 
 /**
@@ -76,7 +99,7 @@ export function sourceTimeAt(clip: MediaClip, u: number): number {
  */
 export function maxDurationInSource(clip: MediaClip): number {
   if (clip.sourceDuration === null || clip.kind === "image") return Infinity;
-  const avail = clip.sourceDuration - clip.sourceIn;
+  const avail = sourceAvailable(clip);
   const span = sourceOffset(clip, clip.duration);
   if (span <= avail) {
     const endSpeed = speedAt(clip, clip.duration);

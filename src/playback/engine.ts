@@ -15,6 +15,10 @@
  *
  * It only ever plays the proxies made by the backend; final export (a later
  * phase) is a separate FFmpeg pipeline that reads the original files.
+ *
+ * Reversed clips play the asset's *reversed proxy* forwards (element time =
+ * reverseSpan − source time). Until the backend has made it, they are shown
+ * by seeking the normal proxy frame by frame, without sound ("scrubbing").
  */
 import { proxyUrl } from "@/lib/tauri/commands";
 import { useMediaStore } from "@/store/mediaStore";
@@ -74,6 +78,7 @@ export interface EngineStats {
 interface Active {
   slot: Slot;
   clip: MediaClip;
+  /** Seconds in the bound element (not the source, for reversed proxies). */
   mediaTime: number;
   gain: number;
   /** Clip speed at this instant (multiplies the global playback speed). */
@@ -318,9 +323,34 @@ export class PlaybackEngine {
     this.lastDrawMs = performance.now() - started;
   };
 
+  /** The reversed proxy of a reversed clip, when it is ready. */
+  private reversedCopy(clip: MediaClip): { path: string; span: number } | null {
+    if (!clip.reversed) return null;
+    const a = this.assets.get(clip.assetId);
+    return a && a.reverseStatus === "ready" && a.reversePath && a.reverseSpan !== null
+      ? { path: a.reversePath, span: a.reverseSpan }
+      : null;
+  }
+
+  /** A reversed clip without its reversed proxy yet: shown by seeking, muted. */
+  private scrubbing(clip: MediaClip): boolean {
+    return clip.reversed && this.reversedCopy(clip) === null;
+  }
+
+  /** Source seconds → seconds in the element bound to the clip. */
+  private elementTime(clip: MediaClip, sourceSeconds: number): number {
+    const rev = this.reversedCopy(clip);
+    return rev ? rev.span - sourceSeconds : sourceSeconds;
+  }
+
   private urlFor(clip: MediaClip): { url: string | null; state: LayerState } {
     const asset = this.assets.get(clip.assetId);
     if (!asset || asset.missing) return { url: null, state: "offline" };
+    if (clip.reversed && asset.proxyStatus === "ready") {
+      const rev = this.reversedCopy(clip);
+      if (rev) return { url: proxyUrl(rev.path), state: "ok" };
+      useMediaStore.getState().ensureReversed(asset.id);
+    }
     if (asset.proxyStatus === "ready" && asset.proxyPath) return { url: proxyUrl(asset.proxyPath), state: "ok" };
     if (asset.proxyStatus === "error" || asset.status === "error") return { url: null, state: "unavailable" };
     return { url: null, state: "preparing" };
@@ -371,16 +401,18 @@ export class PlaybackEngine {
     }
     const videoReq: BindRequest[] = [];
     const audioReq: BindRequest[] = [];
+    // Paused: the source frame under the middle of the timeline frame (half a frame back for reversed clips).
+    const shown = (clip: MediaClip, time: number) => this.elementTime(clip, time + (clip.reversed ? -offset : offset));
     for (const { clip, time } of needs.values()) {
       const { url } = this.urlFor(clip);
       if (!url) continue;
-      (clip.kind === "video" ? videoReq : audioReq).push({ clipId: clip.id, url, time: time + offset, required: true });
+      (clip.kind === "video" ? videoReq : audioReq).push({ clipId: clip.id, url, time: shown(clip, time), required: true });
     }
     for (const clip of upcomingMediaClips(project, t, PRELOAD_TICKS, solo)) {
       if (needs.has(clip.id)) continue;
       const { url } = this.urlFor(clip);
       if (!url) continue;
-      const r = { clipId: clip.id, url, time: clip.sourceIn / TICKS_PER_SECOND, required: false };
+      const r = { clipId: clip.id, url, time: this.elementTime(clip, clip.sourceIn / TICKS_PER_SECOND), required: false };
       (clip.kind === "video" ? videoReq : audioReq).push(r);
     }
     const vSlots = this.videos.bindAll(videoReq);
@@ -391,10 +423,20 @@ export class PlaybackEngine {
     const active: Active[] = [];
     for (const { clip, time, gain } of needs.values()) {
       const slot = (clip.kind === "video" ? vSlots : aSlots).get(clip.id);
-      if (slot && !slot.failed) active.push({ slot, clip, mediaTime: time, gain, rate: speedAt(clip, t - clip.start) });
+      if (!slot || slot.failed) continue;
+      if (playing && this.scrubbing(clip)) {
+        // No reversed proxy yet: follow the clock by seeking (it never holds the clock).
+        this.syncPaused(slot, sourceFrameMiddle(time, this.assets.get(clip.assetId)?.frameRate));
+        continue;
+      }
+      active.push({ slot, clip, mediaTime: this.elementTime(clip, time), gain, rate: speedAt(clip, t - clip.start) });
     }
     if (playing) this.syncAllPlaying(active, speed);
-    else for (const a of active) this.syncPaused(a.slot, sourceFrameMiddle(a.mediaTime + offset, this.assets.get(a.clip.assetId)?.frameRate));
+    else {
+      for (const a of active) {
+        this.syncPaused(a.slot, sourceFrameMiddle(shown(a.clip, needs.get(a.clip.id)?.time ?? 0), this.assets.get(a.clip.assetId)?.frameRate));
+      }
+    }
 
     // Preloads: park at their first frame, paused and silent.
     for (const [id, slot] of [...vSlots, ...aSlots]) {
@@ -472,16 +514,20 @@ export class PlaybackEngine {
       const frozen = this.clock.time();
       this.clock.hold(false);
       if (wasStarting && reason === null && active.length > 0) {
-        // Re-anchor to the slowest element: t ≈ start + (currentTime*600 - sourceIn) / clip speed.
+        // Re-anchor to the slowest element: t ≈ start + ±(source time*600 - sourceIn) / clip speed.
         const anchor = Math.min(
-          ...active.map(({ slot, clip, rate }) => clip.start + (slot.el.currentTime * TICKS_PER_SECOND - clip.sourceIn) / rate),
+          ...active.map(({ slot, clip, rate }) => {
+            const rev = this.reversedCopy(clip);
+            const source = rev ? rev.span - slot.el.currentTime : slot.el.currentTime;
+            return clip.start + ((clip.reversed ? -1 : 1) * (source * TICKS_PER_SECOND - clip.sourceIn)) / rate;
+          }),
         );
         if (Math.abs(anchor - frozen) < HARD_SYNC * TICKS_PER_SECOND) this.clock.seek(anchor);
       }
     }
     const t = this.clock.time();
     for (const { slot, clip, gain } of active) {
-      this.syncPlaying(slot, mediaTimeAt(clip, t), speed * speedAt(clip, t - clip.start), gain);
+      this.syncPlaying(slot, this.elementTime(clip, mediaTimeAt(clip, t)), speed * speedAt(clip, t - clip.start), gain);
     }
   }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-write-subtitles-dialog"
+description = "Enables the write_subtitles_dialog command without any pre-configured scope."
+commands.allow = ["write_subtitles_dialog"]
+
+[[permission]]
+identifier = "deny-write-subtitles-dialog"
+description = "Denies the write_subtitles_dialog command without any pre-configured scope."
+commands.deny = ["write_subtitles_dialog"]

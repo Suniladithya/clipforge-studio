@@ -201,7 +201,9 @@ describe("documents", () => {
     const r = parseProjectDocument(JSON.stringify(v1));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.project.schemaVersion).toBe(2);
+    expect(r.project.schemaVersion).toBe(3);
+    expect(r.project.markers).toEqual([]);
+    expect(r.project.tracks[0]?.subtitles).toBe(false);
     expect(r.project.clips.a).toMatchObject({ params: {}, flipH: false, audio: { fadeIn: 0, fadeOut: 0, muted: false } });
     expect(r.project.clips.t).toMatchObject({ text: { content: "Hi", fontSize: 50, fontFamily: "Segoe UI", align: "center" } });
   });

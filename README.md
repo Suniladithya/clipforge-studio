@@ -3,12 +3,12 @@
 A local, offline desktop video editor for Windows 10/11, built with Tauri 2 (Rust) and React + TypeScript.
 Everything runs on your machine. Nothing is uploaded and there's no cloud processing.
 
-> **Status: phase 6, video export (v0.1.0).** The media library, the multitrack timeline, the preview monitor,
-> the editing tools and **MP4 export** are done. Editing covers adjustments, crop/rotate/resize/flip, styled and
-> animated text, effects, transitions, per-clip audio, keyframes and speed ramps. All edits are
-> non-destructive and undoable and are drawn live by a WebGL2 preview. **Export** renders the actual timeline
-> from the original files with FFmpeg (H.264 + AAC, 720p/1080p, 24–60 fps), matching the preview, with
-> progress, time left and cancel.
+> **Status: phase 7, project management and professional tools (v0.1.0).**
+> - Done: the media library, multitrack timeline, preview, editing tools and MP4 export.
+> - Projects are `.cfproj` files ([format](docs/project-format.md)). You can create, open, save, Save As, use recent
+>   projects and templates, autosave, recover after a crash, and relink missing media.
+> - New editing tools: a subtitle editor with SRT import/export, audio waveforms, reverse playback, and timeline
+>   markers.
 
 ## What works today
 
@@ -30,7 +30,14 @@ Everything runs on your machine. Nothing is uploaded and there's no cloud proces
 | **Snapping** | Clip edges snap to other clip edges, the playhead and 0 (magnet button or **N**; hold **Alt** while dragging to invert) |
 | **Tracks** | Multiple video and audio tracks. Lock, mute, hide. Drag a header's bottom edge to change its height. |
 | **Undo / redo** | Every edit, including track changes and settings, via Ctrl+Z / Ctrl+Y or the top-bar buttons (200 steps) |
-| **Autosave** | The timeline is saved to SQLite 0.4 s after each edit, and before the window closes. It is restored on launch. |
+| **Project files** | **File** menu: New (blank or from a template), Open, Open recent, Save (Ctrl+S), Save As (Ctrl+Shift+S), Save as template, Revert. A project is one `.cfproj` JSON file ([format](docs/project-format.md)) with settings, tracks, clips, source in/out, effects, transitions, keyframes, audio, markers, export settings and media references (absolute and relative paths). Saves are atomic, and the previous version is kept as `.bak`. |
+| **Autosave & recovery** | Every edit goes to a working copy in SQLite within 0.4 s. The project file autosaves every 1–10 min (Project settings) and on close. After a crash or power loss, the next launch offers to **recover** the unsaved edits and writes them to the file. |
+| **Missing media** | When a project opens, moved or deleted files are listed. **Locate…** a file, or **Search folder…** to relink everything by name. Clips show "Offline" until then. A project folder moved together with its media is found automatically. |
+| **Templates** | Nine built-in templates (landscape 30/60 fps, vertical short, square, portrait, cinematic 21:9, broadcast 25 fps, subtitled video, podcast), plus your own via "Save as template" (settings, tracks, text, no media) |
+| **Subtitles** | A **Subtitles** tab: subtitle tracks, a cue list with typed start/end times and text, add at the playhead, track-wide style (size, position, colour, box, bold, outline). **Import / export SRT** (UTF-8, UTF-16, Windows-1252). Export burns them in or writes an `.srt` next to the video. |
+| **Waveforms** | Audio waveforms on audio and video clips, following trims, speed, ramps, reverse and volume (decoded once at low priority and cached) |
+| **Reverse** | Reverse any video or audio clip (inspector Speed section or right-click). The preview uses a reversed proxy made in the background. Export reverses from the original file, frame-exact. |
+| **Markers** | **M** adds a marker at the playhead; Shift+↑/↓ jumps between them. Drag to move, double-click to rename, right-click for colour or delete. Clips snap to markers. |
 | Navigation | Zoom (slider, = / −, Ctrl+wheel around the pointer, zoom to fit). Horizontal scrolling, auto-scroll while dragging. Playhead via ruler, arrow keys, Home/End and ↑/↓ to clip edges. |
 | **Proxies** | Every import gets a preview copy in the background (720p H.264/AAC, AAC audio, WebP images), with a progress bar on the card and Retry on failure. Originals are untouched and are what export will use. |
 | **Preview** | Shows the actual timeline: every track composited bottom to top, image alpha, text overlays, hidden/muted tracks. Exact frame when paused, including at cuts. |
@@ -86,6 +93,9 @@ Later runs only rebuild what changed. The React UI hot-reloads when you save a f
 | Project database | `%LOCALAPPDATA%\com.clipforge.studio\clipforge.db` |
 | Thumbnails | `%LOCALAPPDATA%\com.clipforge.studio\thumbnails\` (regenerable cache) |
 | Preview proxies | `%LOCALAPPDATA%\com.clipforge.studio\proxies\` (regenerable cache, about 20 MB per minute of busy 720p; rebuilt at launch if deleted) |
+| Project files | Wherever you save them (`.cfproj`, plus `.cfproj.bak` with the previous version) |
+| Working copy and recovery data | In `clipforge.db` (unsaved edits, recent projects, templates) |
+| Waveforms | `%LOCALAPPDATA%\com.clipforge.studio\waveforms\` (regenerable cache); reversed preview copies sit with the proxies |
 | Your media | Stays exactly where it was. Only its path is stored. |
 
 ## Project structure
@@ -176,3 +186,4 @@ File-by-file guides:
 3. ~~Preview playback using proxy media (includes rendering text clips)~~ ✔
 4. ~~Editing tools: adjustments, text, effects, transitions, audio, keyframes, speed; final frame renderer~~ ✔
 5. ~~Export through FFmpeg with progress reporting~~ ✔
+6. ~~Project files, autosave and recovery, relinking, templates, subtitles/SRT, waveforms, reverse, markers~~ ✔

@@ -47,6 +47,7 @@ export const TrackLane = memo(function TrackLane({ track, clips, ppt, width, gri
             height={track.height}
             selected={selected.has(clip.id)}
             locked={track.locked}
+            muted={track.muted}
             asset={"assetId" in clip ? assets.get(clip.assetId) : undefined}
           />
         ))}

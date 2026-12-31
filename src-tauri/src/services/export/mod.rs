@@ -14,6 +14,7 @@
 
 pub mod expr;
 pub mod graph;
+pub mod reversed;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -61,9 +62,14 @@ pub fn render_png(plan: &ExportPlan, frame: i64, media: &dyn MediaResolver, scra
     let dir = scratch.join(format!("frame-{}-{}", std::process::id(), unique()));
     std::fs::create_dir_all(&dir)?;
     let result = (|| {
-        let out = dir.join("frame.png");
-        let args = graph::build(plan, media, &dir, "f", (plan.start, frame + 1), Output::Png { frame, path: &out })?;
+        let mut plan = plan.clone();
         let never = AtomicBool::new(false);
+        // The graph reads the layer from the plan start up to the frame.
+        let range = (plan.start, frame + 1);
+        let extra = reversed::prepare(&mut plan, range, media, &dir, &never, |_| {})?;
+        let overlay = reversed::Overlay { inner: media, extra };
+        let out = dir.join("frame.png");
+        let args = graph::build(&plan, &overlay, &dir, "f", (plan.start, frame + 1), Output::Png { frame, path: &out })?;
         let opts = SpawnOptions { cwd: Some(&dir), low_priority: false };
         let output = process::run_streaming_with(FFMPEG, &args, opts, FRAME_TIMEOUT, &never, |_| {})?;
         if !output.success {
@@ -268,6 +274,17 @@ impl ExportService {
                 eta_seconds: eta,
             });
         };
+        // Reversed clips: reversed copies of the ranges they use, first.
+        let mut plan = plan.clone();
+        let extra = if reversed::has_reversed(&plan) {
+            emit("preparing", 0, 0.0, true);
+            let range = (plan.start, plan.end());
+            reversed::prepare(&mut plan, range, media, dir, &job.cancel, |p| emit("preparing", 0, p, false))?
+        } else {
+            Default::default()
+        };
+        let overlay = reversed::Overlay { inner: media, extra };
+        let (plan, media) = (&plan, &overlay as &dyn MediaResolver);
         emit("rendering", 0, 0.0, true);
 
         let segs = graph::segments(plan);

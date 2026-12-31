@@ -142,7 +142,7 @@ impl Builder<'_> {
         let fps = self.fps;
         let trim = format!("trim=start_pts={la}:end_pts={lb}");
         match &l.source {
-            ExportSource::Video { asset_id, time } => {
+            ExportSource::Video { asset_id, time, .. } => {
                 let o = self.media.original(*asset_id)?;
                 let fr = o.frame_rate.filter(|r| r.is_finite() && *r > 0.0).unwrap_or(30.0);
                 let first = time.at(la as f64);

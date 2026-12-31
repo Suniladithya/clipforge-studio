@@ -235,13 +235,41 @@ fn video_frames_follow_the_speed_curve() {
     }
     let time = expr::compress(&knots, 0, 1e-9);
     assert_eq!(time.f.len(), 3);
-    let l = layer(ExportSource::Video { asset_id: 1, time }, 30, 32.0, 32.0);
+    let l = layer(ExportSource::Video { asset_id: 1, time, reversed: false }, 30, 32.0, 32.0);
     let p = plan(32, 32, 30, vec![l]);
     for x in [0i64, 5, 9, 10, 11, 17, 29] {
         let px = rgb(&render_png(&p, x, &media, &dir).unwrap(), &dir);
         let got = (px[(16 * 32 + 16) * 3] as f64 / 4.0).round() as i64;
         let want = (knots[x as usize] * 25.0 + 1e-9).floor() as i64;
         assert!((got - want).abs() == 0, "output frame {x}: source frame {got}, expected {want}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reversed clip renders source frames backwards: the exporter reverses
+/// the needed range first and mirrors the source-time series into it.
+#[test]
+fn reversed_clips_show_source_frames_backwards() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = temp("reversed");
+    let src = dir.join("ramp.mkv");
+    assert!(ff(&[
+        "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=32x32:r=25:d=2.4,format=gray,geq=lum='N*4'", "-c:v", "ffv1", src.to_str().unwrap()
+    ])
+    .success);
+    let media = Files(src, Some(25.0));
+    // 30 fps output at 1.5× backwards from source 2.2 s; times at frame middles.
+    let knots: Vec<f64> = (0..=30).map(|x| 2.2 - (x as f64 + 0.5) * 1.5 / 30.0).collect();
+    let time = expr::compress(&knots, 0, 1e-9);
+    let l = layer(ExportSource::Video { asset_id: 1, time, reversed: true }, 30, 32.0, 32.0);
+    let p = plan(32, 32, 30, vec![l]);
+    for x in [0i64, 7, 19, 29] {
+        let px = rgb(&render_png(&p, x, &media, &dir).unwrap(), &dir);
+        let got = (px[(16 * 32 + 16) * 3] as f64 / 4.0).round() as i64;
+        let want = (knots[x as usize] * 25.0).floor() as i64;
+        assert!((got - want).abs() <= 1, "output frame {x}: source frame {got}, expected {want}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -275,9 +303,9 @@ fn exports_an_mp4_with_video_and_audio() {
     .success);
     let media = Files(src, Some(30.0));
     let time = Series { f: vec![0, 60], v: vec![0.5 / 30.0, 2.0 + 0.5 / 30.0] };
-    let mut l = layer(ExportSource::Video { asset_id: 1, time }, 60, 64.0, 36.0);
+    let mut l = layer(ExportSource::Video { asset_id: 1, time, reversed: false }, 60, 64.0, 36.0);
     l.cx = Series { f: vec![0, 59], v: vec![0.0, 64.0] };
-    let audio = ExportAudio { start: 30, count: 30, asset_id: 1, channels: 1, time: Series { f: vec![30, 60], v: vec![0.0, 1.0] }, gain: c(0.5) };
+    let audio = ExportAudio { start: 30, count: 30, asset_id: 1, channels: 1, time: Series { f: vec![30, 60], v: vec![0.0, 1.0] }, gain: c(0.5), reversed: false };
     let mut p = plan(64, 36, 60, vec![l]);
     p.audio.push(audio);
     let (tx, rx) = mpsc::channel();
@@ -325,7 +353,7 @@ fn cancelling_leaves_nothing_behind() {
     let src = dir.join("clip.mkv");
     assert!(ff(&["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=20", "-c:v", "ffv1", src.to_str().unwrap()]).success);
     let time = Series { f: vec![0, 600], v: vec![0.0, 20.0] };
-    let mut l = layer(ExportSource::Video { asset_id: 1, time }, 600, 640.0, 360.0);
+    let mut l = layer(ExportSource::Video { asset_id: 1, time, reversed: false }, 600, 640.0, 360.0);
     l.blur = c(20.0);
     let p = ExportPlan { width: 640, height: 360, fps: 30, start: 0, count: 600, layers: vec![l], audio: vec![] };
     let (tx, rx) = mpsc::channel();

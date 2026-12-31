@@ -3,6 +3,7 @@ import { useMediaStore } from "@/store/mediaStore";
 import { useProjectStore } from "@/store/projectStore";
 import {
   setParamCommand,
+  setReversedCommand,
   setSpeedCommand,
   setSpeedRampCommand,
   updateAudioCommand,
@@ -169,8 +170,25 @@ export function SpeedSection({ clip, locked }: { clip: MediaClip; locked: boolea
   const constant = speed && !ramp ? speed.value : 1;
   const from = ramp?.[0]?.value ?? constant;
   const to = ramp?.at(-1)?.value ?? constant;
+  const reverseStatus = useMediaStore((s) => s.assets.find((a) => a.id === clip.assetId)?.reverseStatus);
+  const reverseProgress = useMediaStore((s) => s.proxyProgress[clip.assetId]);
   return (
     <InspectorSection title="Speed">
+      <div className="flex items-center justify-between gap-2">
+        <Toggle
+          label="Reverse"
+          pressed={clip.reversed}
+          disabled={locked}
+          onChange={(on) => execute(setReversedCommand([clip.id], on))}
+        />
+        {clip.reversed && reverseStatus !== "ready" && (
+          <span className="text-2xs text-fg-subtle" role="status">
+            {reverseStatus === "error"
+              ? "Reversed preview failed; export still works"
+              : `Preparing reversed preview${reverseProgress !== undefined && reverseStatus === "processing" ? ` ${Math.round(reverseProgress * 100)}%` : "…"}`}
+          </span>
+        )}
+      </div>
       <SegmentedControl<SpeedMode>
         label="Speed mode"
         size="sm"

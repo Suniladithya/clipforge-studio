@@ -6,6 +6,7 @@ import type { Clip, MediaAsset } from "@/timeline/model";
 import { TRIM_HANDLE_PX } from "./constants";
 import { beginClipPointer, beginTrim } from "./interactions";
 import { clipMenu } from "./menus";
+import { Waveform } from "./Waveform";
 
 const KIND_STYLE: Record<Clip["kind"], { color: string; icon: IconName }> = {
   video: { color: "var(--color-track-video)", icon: "film" },
@@ -21,6 +22,8 @@ interface ClipViewProps {
   height: number;
   selected: boolean;
   locked: boolean;
+  /** The clip's track is muted (waveform drawn dimmed). */
+  muted?: boolean;
   /** The source asset; undefined for text clips and for offline media. */
   asset: MediaAsset | undefined;
 }
@@ -29,7 +32,7 @@ interface ClipViewProps {
  * One clip on a lane. Memoised on props: projects are structurally shared,
  * so only clips an edit actually changed re-render.
  */
-export const ClipView = memo(function ClipView({ clip, ppt, height, selected, locked, asset }: ClipViewProps) {
+export const ClipView = memo(function ClipView({ clip, ppt, height, selected, locked, muted = false, asset }: ClipViewProps) {
   const left = clip.start * ppt;
   const width = Math.max(2, clip.duration * ppt);
   const style = KIND_STYLE[clip.kind];
@@ -37,6 +40,13 @@ export const ClipView = memo(function ClipView({ clip, ppt, height, selected, lo
   const showHandles = !locked && width >= TRIM_HANDLE_PX * 3;
   const thumb = asset?.thumbnailPath && clip.kind !== "audio" ? thumbnailUrl(asset.thumbnailPath) : null;
   const label = clip.kind === "text" ? clip.text.content || "Text" : clip.name;
+  const bodyHeight = height - 5 - 16;
+  // Audio clips: the whole body. Video clips with sound: the lower part, under the thumbnails.
+  const wave =
+    !offline && asset && clip.kind !== "text" && clip.kind !== "image" && asset.audioCodec !== null && bodyHeight >= 12
+      ? { clip, top: clip.kind === "audio" ? 16 : 16 + Math.round(bodyHeight * 0.55), h: clip.kind === "audio" ? bodyHeight : Math.round(bodyHeight * 0.45) }
+      : null;
+  const reversed = clip.kind !== "text" && clip.reversed;
 
   return (
     <div
@@ -74,8 +84,18 @@ export const ClipView = memo(function ClipView({ clip, ppt, height, selected, lo
           }}
         />
       )}
+      {wave && asset && (
+        <div className="absolute inset-x-0" style={{ top: wave.top, height: wave.h }}>
+          <Waveform clip={wave.clip} asset={asset} width={width} height={wave.h} dim={muted || wave.clip.audio.muted} />
+        </div>
+      )}
       <div className="relative flex h-4 items-center gap-1 px-1.5" style={{ background: style.color }}>
         <Icon name={offline ? "fileMissing" : style.icon} size={10} className="shrink-0 text-black/70" />
+        {reversed && (
+          <span title="Plays in reverse" className="shrink-0 rounded-sm bg-black/25 px-0.5 text-[9px] leading-tight font-bold text-black/80">
+            REV
+          </span>
+        )}
         <span className="truncate text-[10px] font-medium text-black/85">{offline ? `Offline · ${label}` : label}</span>
       </div>
 

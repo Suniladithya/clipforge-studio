@@ -36,6 +36,10 @@ export function asset(overrides: Partial<MediaAsset> = {}): MediaAsset {
     proxyStatus: "ready",
     proxyPath: null,
     proxyError: null,
+    reverseStatus: "none",
+    reversePath: null,
+    reverseSpan: null,
+    reverseError: null,
     ...overrides,
   };
 }

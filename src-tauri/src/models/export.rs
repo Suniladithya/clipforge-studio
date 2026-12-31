@@ -63,7 +63,14 @@ pub struct RasterChange {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ExportSource {
     #[serde(rename_all = "camelCase")]
-    Video { asset_id: i64, time: Series },
+    Video {
+        asset_id: i64,
+        time: Series,
+        /// The clip plays backwards (`time` decreases). The exporter renders it
+        /// from a reversed copy of the needed range; see `export::reversed`.
+        #[serde(default)]
+        reversed: bool,
+    },
     #[serde(rename_all = "camelCase")]
     Image { asset_id: i64 },
     /// PNGs rasterised by the UI (text, offline cards), base64.
@@ -128,6 +135,9 @@ pub struct ExportAudio {
     pub channels: u32,
     pub time: Series,
     pub gain: Series,
+    /// Plays backwards (`time` decreases).
+    #[serde(default)]
+    pub reversed: bool,
 }
 
 impl ExportAudio {

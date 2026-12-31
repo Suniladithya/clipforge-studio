@@ -70,6 +70,18 @@ pub fn cancel_export(state: State<'_, AppState>, job_id: u64) -> bool {
     state.exports.cancel(job_id)
 }
 
+/// Writes subtitles (SRT text) next to a finished export, as `<video>.srt`.
+#[tauri::command]
+pub fn write_export_subtitles(state: State<'_, AppState>, job_id: u64, text: String) -> AppResult<String> {
+    if text.len() > 5 * 1024 * 1024 {
+        return Err(AppError::InvalidInput("too many subtitles".into()));
+    }
+    let video = state.exports.finished_path(job_id).ok_or_else(|| AppError::NotFound("that export has no file".into()))?;
+    let path = video.with_extension("srt");
+    std::fs::write(&path, text.as_bytes()).map_err(|e| AppError::Io(format!("could not write {}: {e}", path.display())))?;
+    Ok(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
 /// Opens Explorer with a finished export selected.
 #[tauri::command]
 pub fn reveal_export(state: State<'_, AppState>, job_id: u64) -> AppResult<()> {

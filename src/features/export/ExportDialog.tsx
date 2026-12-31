@@ -261,6 +261,33 @@ function ExportSettingsForm() {
         </Field>
       </div>
 
+      {project.tracks.some((t) => t.subtitles) && (
+        <Field label="Subtitles">
+          {() => (
+            <div className="flex flex-wrap gap-4 text-fg-muted">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={options.burnSubtitles}
+                  onChange={(e) => setOptions({ burnSubtitles: e.target.checked })}
+                  className="accent-[var(--color-accent)]"
+                />
+                Burn into the video
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={options.srtSidecar}
+                  onChange={(e) => setOptions({ srtSidecar: e.target.checked })}
+                  className="accent-[var(--color-accent)]"
+                />
+                Also save an .srt file next to the video
+              </label>
+            </div>
+          )}
+        </Field>
+      )}
+
       <p className="flex items-center gap-1.5 text-fg-subtle">
         <Icon name="film" size={13} />
         Estimated file size: about {formatBytes(sizeBytes)}

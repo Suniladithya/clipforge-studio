@@ -28,6 +28,8 @@ export type ExportSource =
       kind: "video";
       assetId: number;
       /** Source seconds to show at each frame (frame middle; one knot past the end). */ time: Series;
+      /** Plays backwards (time decreases); the backend renders it from a reversed copy. */
+      reversed: boolean;
     }
   | { kind: "image"; assetId: number }
   /** PNG images (base64), and from which frame each one shows (first entry = the layer's first frame). */
@@ -70,6 +72,8 @@ export interface ExportAudio {
   time: Series;
   /** Linear gain (volume, fades). */
   gain: Series;
+  /** Plays backwards (time decreases). */
+  reversed: boolean;
 }
 
 export interface ExportPlan {
@@ -237,14 +241,17 @@ export async function buildExportPlan(
       source = { kind: "raster", images: [await pngBase64(card)], changes: [{ frame: s, image: 0 }] };
     } else if (src.kind === "video") {
       const clip = project.clips[tr.clipId];
-      const knots = tr.frames.map((l) => (l.source.kind === "video" ? l.source.time : 0) + half);
+      const reversed = clip?.kind === "video" && clip.reversed;
+      // Frame middle: half a frame later in the source, or earlier when reversed.
+      const mid = reversed ? -half : half;
+      const knots = tr.frames.map((l) => Math.max(0, (l.source.kind === "video" ? l.source.time : 0) + mid));
       // One knot past the end gives the speed at the last frame.
       if (clip && clip.kind === "video") {
         const max = clip.sourceDuration !== null ? (clip.sourceDuration - 1) / TICKS_PER_SECOND : Infinity;
         const u = (s + tr.frames.length) * tpf - clip.start;
-        knots.push(Math.min(max, Math.max(0, sourceTimeAt(clip, u) / TICKS_PER_SECOND)) + half);
+        knots.push(Math.max(0, Math.min(max, Math.max(0, sourceTimeAt(clip, u) / TICKS_PER_SECOND)) + mid));
       }
-      source = { kind: "video", assetId: src.assetId, time: compress(knots, s, TOL.time) };
+      source = { kind: "video", assetId: src.assetId, time: compress(knots, s, TOL.time), reversed };
     } else if (src.kind === "image") {
       source = { kind: "image", assetId: src.assetId };
     } else {
@@ -308,7 +315,7 @@ export async function buildExportPlan(
     const clip = project.clips[first.clipId];
     const times = tr.frames.map((a) => a.time);
     if (clip && clip.kind !== "text" && clip.kind !== "image") {
-      times.push(sourceTimeAt(clip, (tr.start + tr.frames.length) * tpf - clip.start) / TICKS_PER_SECOND);
+      times.push(Math.max(0, sourceTimeAt(clip, (tr.start + tr.frames.length) * tpf - clip.start) / TICKS_PER_SECOND));
     }
     audio.push({
       start: tr.start,
@@ -317,6 +324,7 @@ export async function buildExportPlan(
       channels: Math.max(1, asset.audioChannels ?? 2),
       time: compress(times, tr.start, TOL.time),
       gain: compress(gains, tr.start, TOL.gain),
+      reversed: !!clip && clip.kind !== "text" && clip.reversed,
     });
   }
   return { width: W, height: H, fps, start, count, layers, audio };

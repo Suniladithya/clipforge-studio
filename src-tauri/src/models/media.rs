@@ -125,8 +125,47 @@ pub struct MediaAsset {
     /// Playback proxy inside the app's proxies cache folder, once ready.
     pub proxy_path: Option<String>,
     pub proxy_error: Option<String>,
+    /// Reversed playback copy (made on demand when a clip is reversed).
+    pub reverse_status: ReverseStatus,
+    pub reverse_path: Option<String>,
+    /// Seconds: time in the reversed copy = reverse_span − time in the source.
+    pub reverse_span: Option<f64>,
+    pub reverse_error: Option<String>,
     /// True when the original file is no longer at `file_path`. Computed on read, not stored.
     pub missing: bool,
+}
+
+/// State of an asset's reversed proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReverseStatus {
+    None,
+    Pending,
+    Processing,
+    Ready,
+    Error,
+}
+
+impl ReverseStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReverseStatus::None => "none",
+            ReverseStatus::Pending => "pending",
+            ReverseStatus::Processing => "processing",
+            ReverseStatus::Ready => "ready",
+            ReverseStatus::Error => "error",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "pending" => ReverseStatus::Pending,
+            "processing" => ReverseStatus::Processing,
+            "ready" => ReverseStatus::Ready,
+            "error" => ReverseStatus::Error,
+            _ => ReverseStatus::None,
+        }
+    }
 }
 
 /// Metadata extracted by FFprobe.

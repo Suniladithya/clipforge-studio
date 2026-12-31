@@ -156,6 +156,69 @@ impl ImportService {
         Ok(())
     }
 
+    /// Adds a file from an opened project to the library of `project_id`
+    /// (or finds it there) and returns its id. The file is processed like an import.
+    pub fn adopt(&self, project_id: i64, path: &Path) -> AppResult<i64> {
+        let path = normalize(path).map_err(|e| AppError::Io(format!("{}: {e}", path.display())))?;
+        let path_str = path.to_string_lossy().into_owned();
+        let conn = self.db.conn()?;
+        if let Some(id) = media_repo::find_by_path(&conn, project_id, &path_str)? {
+            return Ok(id);
+        }
+        let kind = MediaKind::from_path(&path).ok_or_else(|| AppError::InvalidInput(format!("unsupported file {path_str}")))?;
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path_str.clone());
+        let asset = media_repo::insert_processing(&conn, project_id, &path_str, &name, kind, size)?;
+        drop(conn);
+        self.enqueue(asset.id)?;
+        Ok(asset.id)
+    }
+
+    /// Points a (missing) asset at another file of the same kind, keeping its
+    /// id so every clip using it follows. Metadata, thumbnail and proxies are
+    /// made again from the new file. The old and new files are never modified.
+    pub fn relink(&self, id: i64, new_path: &Path) -> AppResult<MediaAsset> {
+        let current = media_repo::get(&*self.db.conn()?, id)?.ok_or_else(|| AppError::NotFound(format!("media asset {id}")))?;
+        let meta = std::fs::metadata(new_path).map_err(|_| AppError::NotFound(format!("file {}", new_path.display())))?;
+        if !meta.is_file() {
+            return Err(AppError::InvalidInput("choose a file, not a folder".into()));
+        }
+        let kind = MediaKind::from_path(new_path);
+        if kind != Some(current.kind) {
+            return Err(AppError::InvalidInput(format!(
+                "{} is not a {} file",
+                new_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                current.kind.as_str()
+            )));
+        }
+        let path = normalize(new_path).map_err(|e| AppError::Io(e.to_string()))?;
+        let path_str = path.to_string_lossy().into_owned();
+        {
+            let conn = self.db.conn()?;
+            if let Some(other) = media_repo::find_by_path(&conn, current.project_id, &path_str)? {
+                if other != id {
+                    return Err(AppError::InvalidInput("that file is already in this project as another item".into()));
+                }
+            }
+        }
+        if let Some(p) = &self.proxies {
+            p.cancel(&[id]);
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let old = media_repo::relink(&*self.db.conn()?, id, &path_str, &name, meta.len())?;
+        for f in old {
+            self.delete_generated(Path::new(&f));
+        }
+        self.enqueue(id)?;
+        media_repo::get(&*self.db.conn()?, id)?.ok_or_else(|| AppError::NotFound(format!("media asset {id}")))
+    }
+
+    /// Removes every asset of a project (its generated files too).
+    pub fn remove_project_media(&self, project_id: i64) -> AppResult<()> {
+        let ids: Vec<i64> = media_repo::list(&*self.db.conn()?, project_id)?.into_iter().map(|a| a.id).collect();
+        self.remove(&ids)
+    }
+
     /// Only deletes files inside our own thumbnails or proxies folders.
     fn delete_generated(&self, path: &Path) {
         if path.starts_with(&self.thumbs_dir) {

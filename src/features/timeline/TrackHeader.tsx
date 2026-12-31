@@ -30,14 +30,23 @@ export const TrackHeader = memo(function TrackHeader({ track, selected, clipCoun
       )}
       style={{ width: TRACK_HEADER_WIDTH, height: track.height }}
     >
-      <span className={cn("h-full w-1 shrink-0", isVideo ? "bg-track-video" : "bg-track-audio")} />
+      <span
+        className={cn("h-full w-1 shrink-0", track.subtitles ? "bg-track-text" : isVideo ? "bg-track-video" : "bg-track-audio")}
+      />
       <button
         type="button"
         onClick={() => select({ kind: "track", id: track.id })}
         aria-pressed={selected}
         className="flex min-w-0 flex-1 flex-col justify-center self-stretch pl-1.5 text-left"
       >
-        <span className="truncate text-xs font-medium text-fg">{track.name}</span>
+        <span className="flex items-center gap-1 truncate text-xs font-medium text-fg">
+          {track.subtitles && (
+            <span title="Subtitle track" className="rounded-sm border border-fg-subtle/60 px-0.5 text-[8px] leading-tight text-fg-muted">
+              CC
+            </span>
+          )}
+          {track.name}
+        </span>
         {!compact && (
           <span className="text-[10px] text-fg-subtle">
             {clipCount} {clipCount === 1 ? "clip" : "clips"}

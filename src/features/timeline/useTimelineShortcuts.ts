@@ -4,8 +4,12 @@ import { useProjectStore } from "@/store/projectStore";
 import { useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
 import { projectDuration } from "@/timeline/operations";
+import { openProject, saveProject, saveProjectAs } from "@/features/project/projectActions";
+import { useProjectUi } from "@/features/project/projectUi";
 import {
+  addMarkerAtPlayhead,
   addTextAtPlayhead,
+  jumpToMarker,
   deleteSelected,
   duplicateSelected,
   jumpToEdge,
@@ -15,6 +19,10 @@ import {
 
 /** Keyboard shortcuts, listed for the help popover and documentation. */
 export const SHORTCUTS: readonly (readonly [keys: string, action: string])[] = [
+  ["Ctrl+N", "New project"],
+  ["Ctrl+O", "Open project"],
+  ["Ctrl+S", "Save project"],
+  ["Ctrl+Shift+S", "Save project as"],
   ["Space", "Play / pause"],
   ["S  /  Ctrl+B", "Split at playhead (selected clips, or all under it)"],
   ["Delete  /  Backspace", "Delete selected clips"],
@@ -28,6 +36,8 @@ export const SHORTCUTS: readonly (readonly [keys: string, action: string])[] = [
   ["↑ / ↓", "Playhead to previous / next clip edge"],
   ["Home / End", "Playhead to start / end"],
   ["T", "Add text at playhead"],
+  ["M", "Add marker at playhead"],
+  ["Shift+↑ / ↓", "Playhead to previous / next marker"],
   ["N", "Toggle snapping (hold Alt while dragging to invert)"],
   ["= / -", "Zoom in / out (or Ctrl+mouse wheel)"],
 ];
@@ -50,6 +60,23 @@ export function useTimelineShortcuts(): void {
       const view = useTimelineStore.getState();
       let handled = true;
 
+      // File shortcuts work even while dragging (they don't edit the timeline).
+      if (ctrl && key === "n") {
+        useProjectUi.getState().show("new");
+        e.preventDefault();
+        return;
+      }
+      if (ctrl && key === "o") {
+        void openProject();
+        e.preventDefault();
+        return;
+      }
+      if (ctrl && key === "s") {
+        void (e.shiftKey ? saveProjectAs() : saveProject());
+        e.preventDefault();
+        return;
+      }
+
       if (key === " " && !ctrl) {
         if (!e.repeat) togglePlayback();
       } else if (ctrl && key === "z" && !e.shiftKey) project.undo();
@@ -63,8 +90,9 @@ export function useTimelineShortcuts(): void {
       else if (key === "escape") useSelectionStore.getState().select(null);
       else if (key === "arrowleft") view.stepFrames(e.shiftKey ? -project.project.settings.frameRate : -1);
       else if (key === "arrowright") view.stepFrames(e.shiftKey ? project.project.settings.frameRate : 1);
-      else if (key === "arrowup") jumpToEdge(-1);
-      else if (key === "arrowdown") jumpToEdge(1);
+      else if (key === "arrowup") (e.shiftKey ? jumpToMarker(-1) : jumpToEdge(-1));
+      else if (key === "arrowdown") (e.shiftKey ? jumpToMarker(1) : jumpToEdge(1));
+      else if (key === "m") addMarkerAtPlayhead();
       else if (key === "home") view.setPlayhead(0);
       else if (key === "end") view.setPlayhead(projectDuration(project.project));
       else if (key === "t") addTextAtPlayhead();

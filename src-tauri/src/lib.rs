@@ -98,7 +98,37 @@ fn init_state(app: &tauri::App) -> Result<AppState, Box<dyn std::error::Error>> 
     }
     let render_dir = app.path().app_cache_dir()?.join("render");
     let exports = Arc::new(ExportService::new(app.path().app_cache_dir()?.join("export"), Arc::new(ExportEvents(app.handle().clone()))));
-    Ok(AppState { db, importer, proxies, render_dir, exports, destinations: Default::default() })
+
+    // Session bookkeeping for crash recovery: the flag is set while the app
+    // runs and cleared on a clean exit, so finding it set means the last
+    // session was interrupted.
+    let (current, unclean) = {
+        let conn = db.conn()?;
+        let unclean = db::get_state(&conn, "session_open")?.as_deref() == Some("1");
+        db::set_state(&conn, "session_open", "1")?;
+        let stored = db::get_state(&conn, "current_project_id")?.and_then(|v| v.parse::<i64>().ok());
+        let current = match stored {
+            Some(id) if db::project_repo::exists(&conn, id)? => id,
+            _ if db::project_repo::exists(&conn, db::DEFAULT_PROJECT_ID)? => db::DEFAULT_PROJECT_ID,
+            _ => db::project_repo::create(&conn, "Untitled Project")?,
+        };
+        db::set_state(&conn, "current_project_id", &current.to_string())?;
+        (current, unclean)
+    };
+    if unclean {
+        eprintln!("[project] the previous session did not exit cleanly");
+    }
+    Ok(AppState {
+        db,
+        importer,
+        proxies,
+        render_dir,
+        exports,
+        destinations: Default::default(),
+        current_project: current.into(),
+        unclean_start: unclean,
+        waveform_dir: app.path().app_cache_dir()?.join("waveforms"),
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -119,12 +149,29 @@ pub fn run() {
             commands::media::retry_proxy,
             commands::project::load_project,
             commands::project::save_project,
+            commands::project::new_project,
+            commands::project::open_project_dialog,
+            commands::project::open_recent_project,
+            commands::project::save_project_file,
+            commands::project::discard_project_changes,
+            commands::project::recent_projects,
+            commands::project::remove_recent_project,
+            commands::project::list_templates,
+            commands::project::save_template,
+            commands::project::delete_template,
+            commands::project::read_subtitles_dialog,
+            commands::project::write_subtitles_dialog,
+            commands::media::relink_media,
+            commands::media::relink_folder,
+            commands::media::media_waveform,
+            commands::media::request_reverse,
             commands::render::render_frame,
             commands::render::export_frame,
             commands::export::choose_export_destination,
             commands::export::start_export,
             commands::export::cancel_export,
             commands::export::reveal_export,
+            commands::export::write_export_subtitles,
             commands::export::export_capabilities,
         ])
         .build(tauri::generate_context!())
@@ -134,6 +181,10 @@ pub fn run() {
                 // Never leave FFmpeg running or a half-written file behind.
                 if let Some(state) = app.try_state::<AppState>() {
                     state.exports.shutdown(std::time::Duration::from_secs(5));
+                    // A clean exit: next start needs no recovery check.
+                    if let Ok(conn) = state.db.conn() {
+                        let _ = db::set_state(&conn, "session_open", "0");
+                    }
                 }
             }
         });

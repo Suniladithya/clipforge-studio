@@ -28,6 +28,11 @@ export interface Track {
   locked: boolean;
   /** Video tracks: excluded from the composite when hidden. */
   hidden: boolean;
+  /**
+   * A subtitle track (video tracks only): holds only text clips, which are
+   * the subtitle cues, edited in the Subtitles panel and imported/exported as SRT.
+   */
+  subtitles: boolean;
 }
 
 export type EasingCurve = "linear" | "hold" | "easeIn" | "easeOut" | "easeInOut";
@@ -148,6 +153,11 @@ export interface MediaClip extends ClipBase {
   /** Length of the source in ticks; null for still images (no limit). */
   sourceDuration: number | null;
   audio: AudioSettings;
+  /**
+   * Plays the source backwards. `sourceIn` is then the source time shown at
+   * the clip's *first* frame, and the source time decreases along the clip.
+   */
+  reversed: boolean;
 }
 
 export type TextAlign = "left" | "center" | "right";
@@ -190,7 +200,19 @@ export interface TextClip extends ClipBase {
 
 export type Clip = MediaClip | TextClip;
 
-export const PROJECT_SCHEMA_VERSION = 2;
+export const PROJECT_SCHEMA_VERSION = 3;
+
+export const MARKER_COLORS = ["#f5a524", "#e5484d", "#30a46c", "#3e8ef7", "#8e4ec6", "#e9e9ec"] as const;
+export type MarkerColor = (typeof MARKER_COLORS)[number];
+
+/** A named point on the timeline. */
+export interface Marker {
+  id: string;
+  /** Ticks, on the frame grid. */
+  time: number;
+  label: string;
+  color: MarkerColor;
+}
 
 export interface Project {
   schemaVersion: typeof PROJECT_SCHEMA_VERSION;
@@ -199,6 +221,8 @@ export interface Project {
   /** Display order, top to bottom. Video tracks are always above audio tracks. */
   tracks: Track[];
   clips: Record<string, Clip>;
+  /** Sorted by time. */
+  markers: Marker[];
 }
 
 
@@ -210,7 +234,9 @@ export function isMediaClip(clip: Clip): clip is MediaClip {
   return clip.kind !== "text";
 }
 
-/** Which clip kinds a track kind accepts. */
-export function trackAccepts(track: TrackKind, clip: ClipKind): boolean {
-  return track === "audio" ? clip === "audio" : clip !== "audio";
+/** Which clip kinds a track accepts (subtitle tracks: text only). */
+export function trackAccepts(track: TrackKind | Pick<Track, "kind" | "subtitles">, clip: ClipKind): boolean {
+  const t = typeof track === "string" ? { kind: track, subtitles: false } : track;
+  if (t.subtitles) return clip === "text";
+  return t.kind === "audio" ? clip === "audio" : clip !== "audio";
 }

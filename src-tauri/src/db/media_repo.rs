@@ -5,11 +5,12 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::error::AppResult;
-use crate::models::media::{MediaAsset, MediaKind, MediaMetadata, MediaStatus, ProxyStatus};
+use crate::models::media::{MediaAsset, MediaKind, MediaMetadata, MediaStatus, ProxyStatus, ReverseStatus};
 
 const COLUMNS: &str = "id, project_id, file_path, file_name, kind, status, error, file_size,
     duration_seconds, width, height, frame_rate, video_codec, audio_codec, audio_channels,
-    sample_rate, thumbnail_path, imported_at, proxy_status, proxy_path, proxy_error";
+    sample_rate, thumbnail_path, imported_at, proxy_status, proxy_path, proxy_error,
+    reverse_status, reverse_path, reverse_span, reverse_error";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<MediaAsset> {
     let file_path: String = row.get(2)?;
@@ -38,6 +39,10 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<MediaAsset> {
         proxy_status: ProxyStatus::parse(&row.get::<_, String>(18)?),
         proxy_path: row.get(19)?,
         proxy_error: row.get(20)?,
+        reverse_status: ReverseStatus::parse(&row.get::<_, String>(21)?),
+        reverse_path: row.get(22)?,
+        reverse_span: row.get(23)?,
+        reverse_error: row.get(24)?,
     })
 }
 
@@ -67,6 +72,75 @@ pub fn insert_processing(
     )?;
     let id = conn.last_insert_rowid();
     get(conn, id)?.ok_or_else(|| crate::error::AppError::Internal("inserted asset vanished".into()))
+}
+
+/// The asset in `project_id` at exactly this path.
+pub fn find_by_path(conn: &Connection, project_id: i64, file_path: &str) -> AppResult<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM media_assets WHERE project_id = ?1 AND file_path = ?2",
+            params![project_id, file_path],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Registers an asset whose file can't be found (opening a project on another
+/// machine, or after files were moved). The metadata comes from the project
+/// file, so the timeline keeps working; the asset shows as missing until relinked.
+pub fn insert_offline(
+    conn: &Connection,
+    project_id: i64,
+    file_path: &str,
+    file_name: &str,
+    kind: MediaKind,
+    file_size: u64,
+    meta: &MediaMetadata,
+) -> AppResult<i64> {
+    conn.execute(
+        "INSERT INTO media_assets (project_id, file_path, file_name, kind, status, file_size,
+            duration_seconds, width, height, frame_rate, video_codec, audio_codec, audio_channels, sample_rate,
+            proxy_status, proxy_error)
+         VALUES (?1, ?2, ?3, ?4, 'ready', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'error', 'The original file is missing')",
+        params![
+            project_id,
+            file_path,
+            file_name,
+            kind.as_str(),
+            file_size as i64,
+            meta.duration_seconds,
+            meta.width,
+            meta.height,
+            meta.frame_rate,
+            meta.video_codec,
+            meta.audio_codec,
+            meta.audio_channels,
+            meta.sample_rate,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Points an asset at a new file (relinking) and queues it for re-processing.
+/// Returns the generated files of the old version so they can be deleted.
+pub fn relink(conn: &Connection, id: i64, file_path: &str, file_name: &str, file_size: u64) -> AppResult<Vec<String>> {
+    let old: Option<(Option<String>, Option<String>, Option<String>)> = conn
+        .query_row("SELECT thumbnail_path, proxy_path, reverse_path FROM media_assets WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?;
+    let Some((thumb, proxy, reverse)) = old else {
+        return Err(crate::error::AppError::NotFound(format!("media asset {id}")));
+    };
+    conn.execute(
+        "UPDATE media_assets SET file_path = ?2, file_name = ?3, file_size = ?4, status = 'processing', error = NULL,
+            thumbnail_path = NULL, proxy_status = 'pending', proxy_path = NULL, proxy_error = NULL,
+            reverse_status = CASE WHEN reverse_status = 'none' THEN 'none' ELSE 'pending' END,
+            reverse_path = NULL, reverse_span = NULL, reverse_error = NULL
+         WHERE id = ?1",
+        params![id, file_path, file_name, file_size as i64],
+    )?;
+    Ok([thumb, proxy, reverse].into_iter().flatten().collect())
 }
 
 pub fn get(conn: &Connection, id: i64) -> AppResult<Option<MediaAsset>> {
@@ -140,14 +214,15 @@ pub fn mark_processing(conn: &Connection, id: i64) -> AppResult<bool> {
 pub fn delete(conn: &Connection, ids: &[i64]) -> AppResult<Vec<String>> {
     let mut files = Vec::new();
     for &id in ids {
-        if let Some((thumb, proxy)) = conn
-            .query_row("SELECT thumbnail_path, proxy_path FROM media_assets WHERE id = ?1", [id], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))
+        if let Some((thumb, proxy, reverse)) = conn
+            .query_row("SELECT thumbnail_path, proxy_path, reverse_path FROM media_assets WHERE id = ?1", [id], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
             })
             .optional()?
         {
             files.extend(thumb);
             files.extend(proxy);
+            files.extend(reverse);
         }
         conn.execute("DELETE FROM media_assets WHERE id = ?1", [id])?;
     }
@@ -200,4 +275,37 @@ pub fn set_proxy_ready(conn: &Connection, id: i64, path: &str) -> AppResult<Opti
         params![id, path],
     )?;
     Ok(Some(previous))
+}
+
+// ---- reversed proxies -------------------------------------------------------------
+
+pub fn set_reverse_status(conn: &Connection, id: i64, status: ReverseStatus, error: Option<&str>) -> AppResult<bool> {
+    let changed = conn.execute(
+        "UPDATE media_assets SET reverse_status = ?2, reverse_error = ?3 WHERE id = ?1",
+        params![id, status.as_str(), error],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Stores a finished reversed proxy; returns the previous file (to delete), or None if the asset is gone.
+pub fn set_reverse_ready(conn: &Connection, id: i64, path: &str, span: f64) -> AppResult<Option<Option<String>>> {
+    let previous: Option<Option<String>> = conn
+        .query_row("SELECT reverse_path FROM media_assets WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?;
+    let Some(previous) = previous else { return Ok(None) };
+    conn.execute(
+        "UPDATE media_assets SET reverse_status = 'ready', reverse_path = ?2, reverse_span = ?3, reverse_error = NULL WHERE id = ?1",
+        params![id, path, span],
+    )?;
+    Ok(Some(previous))
+}
+
+/// Assets whose reversed proxy was requested but not finished (interrupted session).
+pub fn ids_needing_reverse(conn: &Connection) -> AppResult<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM media_assets WHERE status = 'ready' AND proxy_status = 'ready'
+           AND reverse_status IN ('pending', 'processing') ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }

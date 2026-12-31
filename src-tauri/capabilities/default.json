@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
   "description": "Minimal permissions for the main editor window. No general filesystem, shell or network access is granted to the frontend; file work goes through dedicated Rust commands.",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:app:default",
     "core:event:default",
@@ -18,12 +20,29 @@
     "allow-retry-proxy",
     "allow-load-project",
     "allow-save-project",
+    "allow-new-project",
+    "allow-open-project-dialog",
+    "allow-open-recent-project",
+    "allow-save-project-file",
+    "allow-discard-project-changes",
+    "allow-recent-projects",
+    "allow-remove-recent-project",
+    "allow-list-templates",
+    "allow-save-template",
+    "allow-delete-template",
+    "allow-read-subtitles-dialog",
+    "allow-write-subtitles-dialog",
+    "allow-relink-media",
+    "allow-relink-folder",
+    "allow-media-waveform",
+    "allow-request-reverse",
     "allow-render-frame",
     "allow-export-frame",
     "allow-choose-export-destination",
     "allow-start-export",
     "allow-cancel-export",
     "allow-reveal-export",
+    "allow-write-export-subtitles",
     "allow-export-capabilities"
   ]
 }

@@ -13,6 +13,9 @@ interface LayoutState {
   leftWidth: number;
   rightWidth: number;
   timelineHeight: number;
+  /** Which panel the left region shows. */
+  leftTab: "media" | "subtitles";
+  setLeftTab: (tab: "media" | "subtitles") => void;
   setLeftWidth: (px: number) => void;
   setRightWidth: (px: number) => void;
   setTimelineHeight: (px: number) => void;
@@ -29,6 +32,8 @@ export const useLayoutStore = create<LayoutState>()(
   persist(
     (set) => ({
       ...initial,
+      leftTab: "media",
+      setLeftTab: (leftTab) => set({ leftTab }),
       setLeftWidth: (px) => set({ leftWidth: clamp(px, LAYOUT_LIMITS.left.min, LAYOUT_LIMITS.left.max) }),
       setRightWidth: (px) =>
         set({ rightWidth: clamp(px, LAYOUT_LIMITS.right.min, LAYOUT_LIMITS.right.max) }),

@@ -1,10 +1,11 @@
-/** Magnetic snapping to clip edges, the playhead and time zero. */
+/** Magnetic snapping to clip edges, markers, the playhead and time zero. */
 import { type Clip, type Project, clipEnd } from "./model";
 
 /** Sorted, de-duplicated snap targets (ticks), excluding the clips being dragged. */
 export function collectSnapPoints(p: Project, exclude: ReadonlySet<string>, playhead: number | null): number[] {
   const points = new Set<number>([0]);
   if (playhead !== null) points.add(playhead);
+  for (const m of p.markers) points.add(m.time);
   for (const c of Object.values(p.clips)) {
     if (exclude.has(c.id)) continue;
     points.add(c.start);

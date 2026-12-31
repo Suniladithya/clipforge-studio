@@ -1,7 +1,13 @@
 /** Context menu contents for clips, empty lane space and track headers. */
 import type { MenuItem } from "@/components/ui";
-import { removeTrackCommand, updateTrackCommand, addTrackCommand } from "@/timeline/commands";
-import { clipEnd, type Track } from "@/timeline/model";
+import {
+  addTrackCommand,
+  removeTrackCommand,
+  setReversedCommand,
+  updateAudioCommand,
+  updateTrackCommand,
+} from "@/timeline/commands";
+import { clipEnd, type MediaClip, type Track } from "@/timeline/model";
 import { clipsOnTrack, editableIds } from "@/timeline/operations";
 import { useProjectStore } from "@/store/projectStore";
 import { selectedClipIds, useSelectionStore } from "@/store/selectionStore";
@@ -27,8 +33,28 @@ export function clipMenu(clipId: string): MenuItem[] {
   const n = ids.length;
   const plural = n > 1 ? ` ${n} clips` : "";
   const timeline = useTimelineStore.getState();
+  const media = editableIds(project, ids)
+    .map((id) => project.clips[id])
+    .filter((c): c is MediaClip => c !== undefined && (c.kind === "video" || c.kind === "audio"));
+  const allReversed = media.length > 0 && media.every((c) => c.reversed);
+  const allMuted = media.length > 0 && media.every((c) => c.audio.muted);
+  const mediaIds = media.map((c) => c.id);
   return [
     { label: "Split at playhead", icon: "scissors", shortcut: "S", disabled: !canSplitAtPlayhead(), onSelect: splitAtPlayhead },
+    ...(media.length > 0
+      ? ([
+          {
+            label: allReversed ? "Play forwards" : "Reverse",
+            icon: "refresh",
+            onSelect: () => execute(setReversedCommand(mediaIds, !allReversed)),
+          },
+          {
+            label: allMuted ? "Unmute clip audio" : "Mute clip audio",
+            icon: allMuted ? "volume" : "volumeOff",
+            onSelect: () => execute(updateAudioCommand(mediaIds, { muted: !allMuted }, allMuted ? "Unmute clip" : "Mute clip")),
+          },
+        ] satisfies MenuItem[])
+      : []),
     { label: `Duplicate${plural}`, icon: "copy", shortcut: "Ctrl+D", disabled: !editable, onSelect: duplicateSelected },
     { label: `Delete${plural}`, icon: "trash", shortcut: "Del", disabled: !editable, danger: true, onSelect: deleteSelected },
     "separator",

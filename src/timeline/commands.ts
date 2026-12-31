@@ -3,8 +3,22 @@
  * Commands that create clips expose the new ids via `created` after running.
  */
 import type { TimelineCommand } from "./history";
-import type { AspectRatio, AudioSettings, Clip, EasingCurve, Effect, FrameRate, Project, TextStyle, TrackKind, Transition } from "./model";
+import type {
+  AspectRatio,
+  AudioSettings,
+  Clip,
+  EasingCurve,
+  Effect,
+  FrameRate,
+  Marker,
+  Project,
+  TextStyle,
+  TrackKind,
+  Transition,
+} from "./model";
 import * as ops from "./operations";
+import type { Cue } from "./srt";
+import * as subs from "./subtitles";
 
 const plural = (n: number, word: string) => (n === 1 ? word : `${word}s`);
 
@@ -50,7 +64,7 @@ export function insertClipCommand(
     execute: (p) => {
       created = [];
       for (const track of p.tracks) {
-        if (track.kind !== trackKind || track.locked) continue;
+        if (track.kind !== trackKind || track.locked || track.subtitles) continue;
         const clip = makeClip(track.id, start);
         if (!clip) return p;
         if (ops.findFreeSlot(p, track.id, clip.start, clip.duration) !== clip.start) continue;
@@ -237,4 +251,92 @@ export function setSpeedCommand(id: string, speed: number): TimelineCommand {
 
 export function setSpeedRampCommand(id: string, from: number, to: number): TimelineCommand {
   return { label: "Speed ramp", mergeKey: `ramp:${id}`, execute: (p) => ops.setSpeedRamp(p, id, from, to) };
+}
+
+export function setReversedCommand(ids: readonly string[], reversed: boolean): TimelineCommand {
+  return {
+    label: reversed ? `Reverse ${plural(ids.length, "clip")}` : `Play ${plural(ids.length, "clip")} forwards`,
+    execute: (p) => ops.setReversed(p, ids, reversed),
+  };
+}
+
+// ---- markers ---------------------------------------------------------------------
+
+export function addMarkerCommand(at: number): CreatingCommand {
+  let created: string[] = [];
+  return {
+    label: "Add marker",
+    get created() {
+      return created;
+    },
+    execute: (p) => {
+      const before = new Set(p.markers.map((m) => m.id));
+      const next = ops.addMarker(p, at);
+      created = next.markers.filter((m) => !before.has(m.id)).map((m) => m.id);
+      return next;
+    },
+  };
+}
+
+export function updateMarkerCommand(id: string, patch: Partial<Omit<Marker, "id">>, label = "Change marker"): TimelineCommand {
+  return { label, execute: (p) => ops.updateMarker(p, id, patch) };
+}
+
+export function removeMarkersCommand(ids: readonly string[]): TimelineCommand {
+  return { label: ids.length === 1 ? "Delete marker" : "Delete markers", execute: (p) => ops.removeMarkers(p, ids) };
+}
+
+// ---- subtitles ------------------------------------------------------------------------
+
+export function addSubtitleTrackCommand(): CreatingCommand {
+  let created: string[] = [];
+  return {
+    label: "Add subtitle track",
+    get created() {
+      return created;
+    },
+    execute: (p) => {
+      const r = subs.addSubtitleTrack(p);
+      created = [r.trackId];
+      return r.project;
+    },
+  };
+}
+
+export function addCueCommand(trackId: string, at: number, text?: string): CreatingCommand {
+  let created: string[] = [];
+  return {
+    label: "Add subtitle",
+    get created() {
+      return created;
+    },
+    execute: (p) => {
+      const r = subs.addCue(p, trackId, at, text);
+      created = r ? [r.clipId] : [];
+      return r ? r.project : p;
+    },
+  };
+}
+
+export function updateCueCommand(id: string, patch: { start?: number; end?: number; text?: string }, label = "Edit subtitle"): TimelineCommand {
+  return { label, execute: (p) => subs.updateCue(p, id, patch) };
+}
+
+export function setSubtitleStyleCommand(trackId: string, patch: Partial<TextStyle>, y?: number): TimelineCommand {
+  return { label: "Style subtitles", execute: (p) => subs.setSubtitleStyle(p, trackId, patch, y) };
+}
+
+export function importCuesCommand(trackId: string, cues: readonly Cue[], mode: "replace" | "append"): TimelineCommand & { added: number } {
+  let added = 0;
+  return {
+    label: "Import subtitles",
+    get added() {
+      return added;
+    },
+    execute: (p) => {
+      const r = subs.importCues(p, trackId, cues, mode);
+      added = r.added;
+      return r.project;
+    },
+  };
 }

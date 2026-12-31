@@ -17,6 +17,8 @@ import {
   FRAME_RATES,
   type FrameRate,
   type Keyframe,
+  MARKER_COLORS,
+  type Marker,
   PROJECT_SCHEMA_VERSION,
   type Project,
   TEXT_ANIMATIONS,
@@ -31,6 +33,46 @@ import { CLIP_PARAMS } from "./params";
 
 export function toDocument(project: Project): string {
   return JSON.stringify(project);
+}
+
+/**
+ * What is saved for a project (working copy and project file): the timeline
+ * plus its export settings. See docs/project-format.md.
+ */
+export function toPayload(project: Project, exportSettings: unknown): string {
+  return JSON.stringify({ project, exportSettings });
+}
+
+export type PayloadResult = { ok: true; project: Project; exportSettings: unknown } | { ok: false; error: string };
+
+/** Reads a payload, or a bare project document from before project files. */
+export function parsePayload(json: string): PayloadResult {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  if (isObj(value) && isObj(value.project)) {
+    const parsed = parseProjectDocument(JSON.stringify(value.project));
+    return parsed.ok ? { ok: true, project: parsed.project, exportSettings: value.exportSettings ?? null } : parsed;
+  }
+  const parsed = parseProjectDocument(json);
+  return parsed.ok ? { ok: true, project: parsed.project, exportSettings: null } : parsed;
+}
+
+/**
+ * Points media clips at this machine's library ids (a project file's asset
+ * ids are the ids of the machine that saved it).
+ */
+export function remapAssets(project: Project, map: readonly { from: number; to: number }[]): Project {
+  if (map.length === 0 || map.every((m) => m.from === m.to)) return project;
+  const to = new Map(map.map((m) => [m.from, m.to]));
+  const clips: Record<string, Clip> = {};
+  for (const [id, c] of Object.entries(project.clips)) {
+    clips[id] = c.kind !== "text" && to.has(c.assetId) ? { ...c, assetId: to.get(c.assetId) as number } : c;
+  }
+  return { ...project, clips };
 }
 
 export type ParseResult = { ok: true; project: Project } | { ok: false; error: string };
@@ -165,6 +207,17 @@ function parseTrack(v: unknown, w: string): Track {
     muted: bool(o.muted, `${w}.muted`),
     locked: bool(o.locked, `${w}.locked`),
     hidden: bool(o.hidden, `${w}.hidden`),
+    subtitles: o.subtitles === undefined ? false : bool(o.subtitles, `${w}.subtitles`),
+  };
+}
+
+function parseMarker(v: unknown, w: string): Marker {
+  const o = obj(v, w);
+  return {
+    id: str(o.id, `${w}.id`),
+    time: int(o.time, `${w}.time`),
+    label: str(o.label, `${w}.label`).slice(0, 200),
+    color: oneOf(o.color, MARKER_COLORS, `${w}.color`),
   };
 }
 
@@ -195,6 +248,7 @@ function parseClip(v: unknown, w: string, version: number): Clip {
     sourceIn: int(o.sourceIn, `${w}.sourceIn`),
     sourceDuration: o.sourceDuration === null ? null : int(o.sourceDuration, `${w}.sourceDuration`),
     audio: v1 ? { fadeIn: 0, fadeOut: 0, muted: false } : parseAudio(o.audio, `${w}.audio`),
+    reversed: o.reversed === undefined ? false : bool(o.reversed, `${w}.reversed`),
   };
 }
 
@@ -202,7 +256,8 @@ export function parseProjectDocument(json: string): ParseResult {
   try {
     const o = obj(JSON.parse(json), "project");
     const version = o.schemaVersion;
-    if (version !== 1 && version !== PROJECT_SCHEMA_VERSION) {
+    // Older versions are upgraded: fields added since get their defaults.
+    if (version !== 1 && version !== 2 && version !== PROJECT_SCHEMA_VERSION) {
       throw new Invalid(`unsupported project version ${JSON.stringify(version)}`);
     }
     const settings = obj(o.settings, "settings");
@@ -217,6 +272,7 @@ export function parseProjectDocument(json: string): ParseResult {
       },
       tracks: arr(o.tracks, "tracks").map((t, i) => parseTrack(t, `tracks[${i}]`)),
       clips,
+      markers: o.markers === undefined ? [] : arr(o.markers, "markers").map((m, i) => parseMarker(m, `markers[${i}]`)),
     };
     const problems = validateProject(project);
     if (problems.length > 0) throw new Invalid(`inconsistent timeline: ${problems.slice(0, 3).join("; ")}`);

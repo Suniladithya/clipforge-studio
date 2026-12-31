@@ -5,7 +5,7 @@
  */
 import * as cmd from "@/timeline/commands";
 import { clipEnd, type Clip, type MediaAsset, type TrackKind } from "@/timeline/model";
-import { clipsAt, createMediaClip, createTextClip, editableIds, projectDuration } from "@/timeline/operations";
+import { adjacentMarker, clipsAt, createMediaClip, createTextClip, editableIds, projectDuration } from "@/timeline/operations";
 import { useProjectStore } from "@/store/projectStore";
 import { selectedClipIds, useSelectionStore } from "@/store/selectionStore";
 import { useTimelineStore } from "@/store/timelineStore";
@@ -94,4 +94,17 @@ export function jumpToEdge(direction: -1 | 1): void {
   const sorted = [...edges].sort((a, b) => a - b);
   const target = direction > 0 ? sorted.find((t) => t > at) : sorted.reverse().find((t) => t < at);
   if (target !== undefined) useTimelineStore.getState().setPlayhead(target);
+}
+
+/** Adds a marker at the playhead (one per frame). */
+export function addMarkerAtPlayhead(): boolean {
+  return execute(cmd.addMarkerCommand(playhead()));
+}
+
+/** Moves the playhead to the previous (-1) or next (1) marker. */
+export function jumpToMarker(dir: 1 | -1): boolean {
+  const m = adjacentMarker(project(), playhead(), dir);
+  if (!m) return false;
+  useTimelineStore.getState().setPlayhead(m.time);
+  return true;
 }

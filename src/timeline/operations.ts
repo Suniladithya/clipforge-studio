@@ -30,6 +30,9 @@ import {
   type TextStyle,
   type Track,
   type TrackKind,
+  type Marker,
+  type MarkerColor,
+  MARKER_COLORS,
   PROJECT_SCHEMA_VERSION,
   clipEnd,
   isMediaClip,
@@ -37,7 +40,7 @@ import {
 } from "./model";
 import { keyframeIndexAt, scaleAnimated, setValueAt, shiftAnimated, valueAt, withKeyframe, withoutKeyframe } from "./animation";
 import { CLIP_PARAMS, clampParam } from "./params";
-import { SPEED_LIMITS, maxDurationInSource, sourceOffset, sourceSpan } from "./speed";
+import { SPEED_LIMITS, direction, maxDurationInSource, sourceBehind, sourceOffset, sourceOut, sourceSpan } from "./speed";
 import { floorToFrame, secondsToTicks, snapToFrame, ticksPerFrame } from "./time";
 
 export type IdFactory = () => string;
@@ -84,7 +87,7 @@ export function clipDefaults() {
 // Construction
 
 export function makeTrack(kind: TrackKind, name: string, id: string): Track {
-  return { id, kind, name, height: DEFAULT_TRACK_HEIGHT[kind], muted: false, locked: false, hidden: false };
+  return { id, kind, name, height: DEFAULT_TRACK_HEIGHT[kind], muted: false, locked: false, hidden: false, subtitles: false };
 }
 
 export function createProject(
@@ -98,6 +101,7 @@ export function createProject(
     settings,
     tracks: [makeTrack("video", "Video 1", ids()), makeTrack("audio", "Audio 1", ids())],
     clips: {},
+    markers: [],
   };
 }
 
@@ -142,6 +146,7 @@ export function createMediaClip(
     sourceIn: 0,
     sourceDuration,
     audio: { fadeIn: 0, fadeOut: 0, muted: false },
+    reversed: false,
     ...clipDefaults(),
   };
 }
@@ -297,7 +302,10 @@ function reframe(c: Clip, from: number, to: number): Clip {
   const animated = mapAnimation(c, (av) => shiftAnimated(av, offset, duration));
   const base = { ...animated, start: from, duration };
   if (!isMediaClip(c)) return base as TextClip;
-  const sourceIn = c.sourceDuration === null ? 0 : Math.max(0, c.sourceIn + Math.round(sourceOffset(c, offset)));
+  const sourceIn =
+    c.sourceDuration === null
+      ? 0
+      : Math.min(c.sourceDuration, Math.max(0, c.sourceIn + direction(c) * Math.round(sourceOffset(c, offset))));
   return { ...(base as MediaClip), sourceIn };
 }
 
@@ -364,7 +372,7 @@ function clearRangeInPlace(
 /** Places a clip, overwriting whatever is under it on its track. */
 export function addClip(p: Project, clip: Clip, ids: IdFactory = newId): Project {
   const track = getTrack(p, clip.trackId);
-  if (!track || track.locked || !trackAccepts(track.kind, clip.kind) || p.clips[clip.id]) return p;
+  if (!track || track.locked || !trackAccepts(track, clip.kind) || p.clips[clip.id]) return p;
   const fps = p.settings.frameRate;
   const placed = { ...clip, start: Math.max(0, snapToFrame(clip.start, fps)) };
   const cleared = clearRange(p, track.id, placed.start, clipEnd(placed), new Set(), ids);
@@ -393,7 +401,7 @@ export function moveClips(
 
   const targetFor = (c: Clip, offset: number): Track | undefined => {
     const t = p.tracks[trackIndex(p, c.trackId) + offset];
-    return t && !t.locked && trackAccepts(t.kind, c.kind) ? t : undefined;
+    return t && !t.locked && trackAccepts(t, c.kind) ? t : undefined;
   };
   const offset = moving.every((c) => targetFor(c, trackOffset)) ? trackOffset : 0;
   if (d === 0 && offset === 0) return p;
@@ -437,10 +445,10 @@ export function trimClip(p: Project, clipId: string, edge: "start" | "end", to: 
 
   if (edge === "start") {
     const prevEnd = Math.max(0, ...others.filter((o) => clipEnd(o) <= c.start).map(clipEnd));
-    // Extending left plays the source before sourceIn at the starting speed.
+    // Extending left plays the source before sourceIn (after it, if reversed) at the starting speed.
     const sourceLimit =
       media && media.sourceDuration !== null && media.kind !== "image"
-        ? c.start - floorToFrame(media.sourceIn / sourceOffset(media, 1), fps)
+        ? c.start - floorToFrame(sourceBehind(media) / sourceOffset(media, 1), fps)
         : 0;
     const lower = Math.max(prevEnd, sourceLimit, 0);
     const upper = end - minDur;
@@ -632,7 +640,12 @@ export function setFrameRate(p: Project, frameRate: FrameRate): Project {
       prevEnd = end;
     }
   }
-  return { ...p, settings: { ...p.settings, frameRate }, clips };
+  const markers = sortMarkers(
+    p.markers
+      .map((m) => ({ ...m, time: snapToFrame(m.time, frameRate) }))
+      .filter((m, i, list) => list.findIndex((o) => o.time === m.time) === i),
+  );
+  return { ...p, settings: { ...p.settings, frameRate }, clips, markers };
 }
 
 // ---------------------------------------------------------------------------
@@ -867,7 +880,10 @@ function applySpeedCurve(p: Project, c: Clip, speed: AnimatedValue, duration?: n
     speed.keyframes.length === 0 ? speed : scaleAnimated(speed, d / c.duration, d);
   const at = (d: number): MediaClip => ({ ...c, params: { ...c.params, speed: curveFor(d) }, duration: d });
   const fits = (d: number) =>
-    c.sourceDuration === null || c.sourceIn + sourceOffset(at(d), d) <= c.sourceDuration + 0.5;
+    c.sourceDuration === null ||
+    (direction(c) > 0
+      ? c.sourceIn + sourceOffset(at(d), d) <= c.sourceDuration + 0.5
+      : c.sourceIn - sourceOffset(at(d), d) >= -0.5);
   let dur = wanted;
   if (!fits(dur)) {
     // Largest frame count that fits (sourceOffset grows with d for a stretched curve).
@@ -936,15 +952,21 @@ export function validateProject(p: Project): string[] {
     if (key !== c.id) errors.push(`${where}: key mismatch`);
     const track = getTrack(p, c.trackId);
     if (!track) errors.push(`${where}: missing track`);
-    else if (!trackAccepts(track.kind, c.kind)) errors.push(`${where}: ${c.kind} clip on ${track.kind} track`);
+    else if (!trackAccepts(track, c.kind)) errors.push(`${where}: ${c.kind} clip on ${track.subtitles ? "subtitle" : track.kind} track`);
     if (!Number.isSafeInteger(c.start) || c.start < 0) errors.push(`${where}: bad start ${c.start}`);
     if (!Number.isSafeInteger(c.duration) || c.duration < tpf) errors.push(`${where}: bad duration ${c.duration}`);
     if (c.start % tpf !== 0) errors.push(`${where}: start off frame grid`);
     if (isMediaClip(c)) {
       if (!Number.isSafeInteger(c.sourceIn) || c.sourceIn < 0) errors.push(`${where}: bad sourceIn ${c.sourceIn}`);
-      if (c.sourceDuration !== null && Math.round(c.sourceIn + sourceSpan(c)) > c.sourceDuration + 1) {
-        errors.push(`${where}: past end of source`);
+      if (c.sourceDuration !== null) {
+        if (c.sourceIn > c.sourceDuration) errors.push(`${where}: sourceIn past the end of the source`);
+        else if (direction(c) > 0 && Math.round(c.sourceIn + sourceSpan(c)) > c.sourceDuration + 1) {
+          errors.push(`${where}: past end of source`);
+        } else if (direction(c) < 0 && Math.round(c.sourceIn - sourceSpan(c)) < -1) {
+          errors.push(`${where}: reversed past the start of the source`);
+        }
       }
+      if (c.reversed && c.kind === "image") errors.push(`${where}: a still image can't be reversed`);
       if (c.audio.fadeIn < 0 || c.audio.fadeOut < 0 || c.audio.fadeIn + c.audio.fadeOut > c.duration) {
         errors.push(`${where}: audio fades longer than the clip`);
       }
@@ -962,7 +984,16 @@ export function validateProject(p: Project): string[] {
       errors.push(`${where}: transitions longer than the clip`);
     }
   }
+  const markerIds = new Set<string>();
+  for (let i = 0; i < p.markers.length; i++) {
+    const m = p.markers[i] as Marker;
+    if (markerIds.has(m.id)) errors.push(`duplicate marker id ${m.id}`);
+    markerIds.add(m.id);
+    if (!Number.isSafeInteger(m.time) || m.time < 0 || m.time % tpf !== 0) errors.push(`marker ${m.id}: bad time ${m.time}`);
+    if (i > 0 && (p.markers[i - 1] as Marker).time > m.time) errors.push("markers out of order");
+  }
   for (const t of p.tracks) {
+    if (t.subtitles && t.kind !== "video") errors.push(`track ${t.id}: subtitles on an audio track`);
     const list = clipsOnTrack(p, t.id);
     for (let i = 1; i < list.length; i++) {
       const a = list[i - 1] as Clip;
@@ -971,4 +1002,60 @@ export function validateProject(p: Project): string[] {
     }
   }
   return errors;
+}
+
+// ---------------------------------------------------------------------------
+// Reverse
+
+/**
+ * Plays media clips backwards (or forwards again). The clip keeps the same
+ * source range and length; only the direction flips, so `sourceIn` moves to
+ * the other end of the range.
+ */
+export function setReversed(p: Project, clipIds: readonly string[], reversed: boolean): Project {
+  return updateClips(p, clipIds, (c) => {
+    if (!isMediaClip(c) || c.kind === "image" || c.reversed === reversed) return c;
+    const out = sourceOut(c);
+    const max = c.sourceDuration ?? Infinity;
+    return { ...c, reversed, sourceIn: Math.min(max, Math.max(0, out)) };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Markers
+
+function sortMarkers(list: Marker[]): Marker[] {
+  return [...list].sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));
+}
+
+export function addMarker(p: Project, time: number, ids: IdFactory = newId, label = "", color: MarkerColor = MARKER_COLORS[0]): Project {
+  const t = Math.max(0, snapToFrame(time, p.settings.frameRate));
+  if (p.markers.some((m) => m.time === t)) return p;
+  const n = p.markers.length + 1;
+  return { ...p, markers: sortMarkers([...p.markers, { id: ids(), time: t, label: label || `Marker ${n}`, color }]) };
+}
+
+export function updateMarker(p: Project, id: string, patch: Partial<Omit<Marker, "id">>): Project {
+  const m = p.markers.find((x) => x.id === id);
+  if (!m) return p;
+  const next: Marker = {
+    ...m,
+    ...patch,
+    time: patch.time === undefined ? m.time : Math.max(0, snapToFrame(patch.time, p.settings.frameRate)),
+    label: patch.label === undefined ? m.label : patch.label.slice(0, 200),
+  };
+  if (next.time === m.time && next.label === m.label && next.color === m.color) return p;
+  return { ...p, markers: sortMarkers(p.markers.map((x) => (x.id === id ? next : x))) };
+}
+
+export function removeMarkers(p: Project, ids: readonly string[]): Project {
+  const set = new Set(ids);
+  if (!p.markers.some((m) => set.has(m.id))) return p;
+  return { ...p, markers: p.markers.filter((m) => !set.has(m.id)) };
+}
+
+/** The marker strictly after (dir 1) or before (dir −1) time t. */
+export function adjacentMarker(p: Project, t: number, dir: 1 | -1): Marker | null {
+  const list = dir > 0 ? p.markers : [...p.markers].reverse();
+  return list.find((m) => (dir > 0 ? m.time > t : m.time < t)) ?? null;
 }

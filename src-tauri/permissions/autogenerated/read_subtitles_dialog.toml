@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-subtitles-dialog"
+description = "Enables the read_subtitles_dialog command without any pre-configured scope."
+commands.allow = ["read_subtitles_dialog"]
+
+[[permission]]
+identifier = "deny-read-subtitles-dialog"
+description = "Denies the read_subtitles_dialog command without any pre-configured scope."
+commands.deny = ["read_subtitles_dialog"]

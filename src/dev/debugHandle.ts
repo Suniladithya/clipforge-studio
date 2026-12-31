@@ -12,6 +12,13 @@ import { useExportStore } from "@/store/exportStore";
 import { renderFrame } from "@/lib/tauri/commands";
 import * as ops from "@/timeline/operations";
 import { validateProject } from "@/timeline/operations";
+import * as commands from "@/timeline/commands";
+import * as srt from "@/timeline/srt";
+import * as subtitles from "@/timeline/subtitles";
+import * as tauri from "@/lib/tauri/commands";
+import { useLayoutStore } from "@/store/layoutStore";
+import { useProjectPrefs } from "@/store/projectStore";
+import { useWaveformStore } from "@/store/waveformStore";
 
 export function installDebugHandle(): void {
   Object.assign(window, {
@@ -31,6 +38,13 @@ export function installDebugHandle(): void {
       exports: useExportStore,
       renderFrame,
       validateProject,
+      commands,
+      srt,
+      subtitles,
+      tauri,
+      layout: useLayoutStore,
+      prefs: useProjectPrefs,
+      waveforms: useWaveformStore,
     },
   });
 }

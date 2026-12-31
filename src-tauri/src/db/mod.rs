@@ -2,6 +2,7 @@
 
 pub mod media_repo;
 pub mod project_repo;
+pub mod template_repo;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -82,6 +83,27 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE media_assets ADD COLUMN proxy_status TEXT NOT NULL DEFAULT 'pending';
      ALTER TABLE media_assets ADD COLUMN proxy_path TEXT;
      ALTER TABLE media_assets ADD COLUMN proxy_error TEXT;",
+    // 4: project files, recovery, templates, reversed proxies.
+    //   projects.document is now the autosaved *working copy*; `dirty` says it
+    //   holds edits that are not in the project file (or, for an untitled
+    //   project, edits that were never saved).
+    "ALTER TABLE projects ADD COLUMN file_path TEXT;
+     CREATE UNIQUE INDEX idx_projects_file_path ON projects(file_path) WHERE file_path IS NOT NULL;
+     ALTER TABLE projects ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE projects ADD COLUMN opened_at TEXT;
+     ALTER TABLE projects ADD COLUMN file_saved_at TEXT;
+     UPDATE projects SET dirty = 1 WHERE document IS NOT NULL;
+     CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+     CREATE TABLE templates (
+        id         INTEGER PRIMARY KEY,
+        name       TEXT NOT NULL,
+        document   TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+     );
+     ALTER TABLE media_assets ADD COLUMN reverse_status TEXT NOT NULL DEFAULT 'none';
+     ALTER TABLE media_assets ADD COLUMN reverse_path TEXT;
+     ALTER TABLE media_assets ADD COLUMN reverse_span REAL;
+     ALTER TABLE media_assets ADD COLUMN reverse_error TEXT;",
 ];
 
 fn migrate(conn: &Connection) -> AppResult<()> {
@@ -93,3 +115,17 @@ fn migrate(conn: &Connection) -> AppResult<()> {
 }
 
 pub const DEFAULT_PROJECT_ID: i64 = 1;
+
+/// Small key/value store for app-wide state (current project, session flag).
+pub fn get_state(conn: &Connection, key: &str) -> AppResult<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(conn.query_row("SELECT value FROM app_state WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+}
+
+pub fn set_state(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO app_state (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}

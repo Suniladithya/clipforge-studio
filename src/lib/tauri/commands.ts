@@ -46,20 +46,135 @@ export function proxyUrl(path: string): string {
 
 // ---- Project ----------------------------------------------------------------
 
-export interface ProjectRecord {
+/** A project as the backend opened it (see src-tauri/src/commands/project.rs). */
+export interface OpenedProject {
   id: number;
   name: string;
-  /** Timeline document JSON; null until the first save. */
+  /** The .cfproj file; null for an untitled project. */
+  filePath: string | null;
+  /** Payload JSON `{project, exportSettings}` (or a bare project from older versions); null = empty. */
   document: string | null;
-  updatedAt: string | null;
+  /** Has edits that are not in the project file. */
+  dirty: boolean;
+  /** Asset ids in the document → ids in this machine's library (when read from a file). */
+  assetMap: { from: number; to: number }[];
+  /** Unsaved edits left by an interrupted session. */
+  recovery: { autosavedAt: string | null; fileSavedAt: string | null } | null;
+  fromBackup: boolean;
+  notice: string | null;
 }
 
-export function loadProject(): Promise<ProjectRecord> {
-  return invoke<ProjectRecord>("load_project");
+export interface SavedProject {
+  filePath: string;
+  fileName: string;
+  savedAt: string;
 }
 
+export interface RecentProject {
+  id: number;
+  name: string;
+  filePath: string;
+  openedAt: string | null;
+  exists: boolean;
+}
+
+export interface ProjectTemplate {
+  id: number;
+  name: string;
+  document: string;
+  createdAt: string;
+}
+
+export function loadProject(): Promise<OpenedProject> {
+  return invoke<OpenedProject>("load_project");
+}
+
+/** Autosaves the working copy (crash recovery). */
 export function saveProject(document: string): Promise<void> {
   return invoke<void>("save_project", { document });
+}
+
+export function newProject(document: string | null): Promise<OpenedProject> {
+  return invoke<OpenedProject>("new_project", { document });
+}
+
+/** Shows the Open dialog; null if cancelled. */
+export function openProjectDialog(): Promise<OpenedProject | null> {
+  return invoke<OpenedProject | null>("open_project_dialog");
+}
+
+export function openRecentProject(id: number): Promise<OpenedProject> {
+  return invoke<OpenedProject>("open_recent_project", { id });
+}
+
+/** Writes the project file (asking where for Save As or an untitled project); null if cancelled. */
+export function saveProjectFile(document: string, saveAs: boolean): Promise<SavedProject | null> {
+  return invoke<SavedProject | null>("save_project_file", { document, saveAs });
+}
+
+/** Drops unsaved edits and reopens the project as last saved. */
+export function discardProjectChanges(): Promise<OpenedProject> {
+  return invoke<OpenedProject>("discard_project_changes");
+}
+
+export function recentProjects(): Promise<RecentProject[]> {
+  return invoke<RecentProject[]>("recent_projects");
+}
+
+export function removeRecentProject(id: number): Promise<void> {
+  return invoke<void>("remove_recent_project", { id });
+}
+
+export function listTemplates(): Promise<ProjectTemplate[]> {
+  return invoke<ProjectTemplate[]>("list_templates");
+}
+
+export function saveTemplate(name: string, document: string): Promise<number> {
+  return invoke<number>("save_template", { name, document });
+}
+
+export function deleteTemplate(id: number): Promise<void> {
+  return invoke<void>("delete_template", { id });
+}
+
+// ---- Subtitles -----------------------------------------------------------------
+
+/** Shows an Open dialog for an .srt file; null if cancelled. */
+export function readSubtitlesDialog(): Promise<{ fileName: string; text: string } | null> {
+  return invoke<{ fileName: string; text: string } | null>("read_subtitles_dialog");
+}
+
+/** Shows a Save dialog and writes the SRT text; resolves to the file name, or null if cancelled. */
+export function writeSubtitlesDialog(text: string, suggestedName: string): Promise<string | null> {
+  return invoke<string | null>("write_subtitles_dialog", { text, suggestedName });
+}
+
+/** Writes `<video>.srt` next to a finished export. */
+export function writeExportSubtitles(jobId: number, text: string): Promise<string> {
+  return invoke<string>("write_export_subtitles", { jobId, text });
+}
+
+// ---- Missing media, waveforms, reverse ---------------------------------------------
+
+/** Asks for the new location of a missing file; null if cancelled. */
+export function relinkMedia(id: number): Promise<MediaAsset | null> {
+  return invoke<MediaAsset | null>("relink_media", { id });
+}
+
+/** Asks for a folder and relinks missing files found in it by name; null if cancelled. */
+export function relinkFolder(): Promise<{ relinked: MediaAsset[]; notFound: number[] } | null> {
+  return invoke<{ relinked: MediaAsset[]; notFound: number[] } | null>("relink_folder");
+}
+
+/** Audio peaks: one byte (0..255) per 10 ms. */
+export async function mediaWaveform(id: number): Promise<Uint8Array> {
+  const buf = await invoke<ArrayBuffer>("media_waveform", { id });
+  return new Uint8Array(buf);
+}
+
+/** Starts making the reversed preview copy of an asset. */
+export function requestReverse(id: number): Promise<MediaAsset> {
+  return invoke<MediaAsset>("request_reverse", { id });
 }
 
 /** Opens the native file picker. Resolves to [] if the user cancels. */

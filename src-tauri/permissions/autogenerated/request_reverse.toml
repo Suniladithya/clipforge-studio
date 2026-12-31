@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-request-reverse"
+description = "Enables the request_reverse command without any pre-configured scope."
+commands.allow = ["request_reverse"]
+
+[[permission]]
+identifier = "deny-request-reverse"
+description = "Denies the request_reverse command without any pre-configured scope."
+commands.deny = ["request_reverse"]

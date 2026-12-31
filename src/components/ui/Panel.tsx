@@ -29,10 +29,12 @@ interface PanelHeaderProps {
   icon?: IconName;
   /** Right-aligned controls. */
   actions?: ReactNode;
+  /** Replaces the icon and title (e.g. tabs switching the panel's content). */
+  tabs?: ReactNode;
   className?: string;
 }
 
-export function PanelHeader({ title, icon, actions, className }: PanelHeaderProps) {
+export function PanelHeader({ title, icon, actions, tabs, className }: PanelHeaderProps) {
   return (
     <header
       className={cn(
@@ -40,8 +42,12 @@ export function PanelHeader({ title, icon, actions, className }: PanelHeaderProp
         className,
       )}
     >
-      {icon && <Icon name={icon} size={14} className="text-fg-subtle" />}
-      <h2 className="truncate text-xs font-semibold tracking-wide text-fg-muted uppercase">{title}</h2>
+      {tabs ?? (
+        <>
+          {icon && <Icon name={icon} size={14} className="text-fg-subtle" />}
+          <h2 className="truncate text-xs font-semibold tracking-wide text-fg-muted uppercase">{title}</h2>
+        </>
+      )}
       {actions && <div className="ml-auto flex items-center gap-1">{actions}</div>}
     </header>
   );
