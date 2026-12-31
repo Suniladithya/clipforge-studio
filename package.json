@@ -1,7 +1,7 @@
 {
   "name": "clipforge-studio",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,7 +12,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "app:dev": "tauri dev",
-    "app:build": "tauri build"
+    "app:build": "tauri build",
+    "app:build:full": "tauri build --config src-tauri/tauri.ffmpeg.conf.json"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

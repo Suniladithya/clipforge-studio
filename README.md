@@ -3,12 +3,12 @@
 A local, offline desktop video editor for Windows 10/11, built with Tauri 2 (Rust) and React + TypeScript.
 Everything runs on your machine. Nothing is uploaded and there's no cloud processing.
 
-> **Status: phase 7, project management and professional tools (v0.1.0).**
-> - Done: the media library, multitrack timeline, preview, editing tools and MP4 export.
-> - Projects are `.cfproj` files ([format](docs/project-format.md)). You can create, open, save, Save As, use recent
->   projects and templates, autosave, recover after a crash, and relink missing media.
-> - New editing tools: a subtitle editor with SRT import/export, audio waveforms, reverse playback, and timeline
->   markers.
+> **Status: phase 8, release packaging (v0.9.0, beta).** Every planned feature is in place and covered by tests, but
+> the app hasn't been tested on a clean Windows install yet. See the [testing report](docs/TESTING-REPORT.md) for
+> what works, what's missing and the known limits.
+> - **Install:** [docs/INSTALL.md](docs/INSTALL.md) (install and use) · **Build a release:** [docs/RELEASE.md](docs/RELEASE.md)
+> - **Licenses:** [docs/THIRD-PARTY-NOTICES.md](docs/THIRD-PARTY-NOTICES.md)
+> - **Project file format:** [docs/project-format.md](docs/project-format.md)
 
 ## What works today
 
@@ -60,7 +60,7 @@ Everything runs on your machine. Nothing is uploaded and there's no cloud proces
 | Rust (stable, MSVC) | 1.85 or newer, via rustup | `winget install Rustlang.Rustup` |
 | MSVC C++ Build Tools | VS 2022 Build Tools, "Desktop development with C++" | `winget install Microsoft.VisualStudio.2022.BuildTools` and add the C++ workload |
 | WebView2 Runtime | preinstalled on Windows 10/11 | — |
-| **FFmpeg + FFprobe** | on `PATH` (**required** for import) | e.g. `winget install Gyan.FFmpeg` |
+| **FFmpeg + FFprobe** | **required** for import, proxies and export. Found on `PATH`, in winget/Chocolatey/Scoop folders or `C:\ffmpeg\bin`; bundled by the full installer | e.g. `winget install Gyan.FFmpeg` |
 
 After installing Rust, open a **new** terminal so `cargo` is on PATH.
 
@@ -82,7 +82,8 @@ Later runs only rebuild what changed. The React UI hot-reloads when you save a f
 | `npm run typecheck` | Strict TypeScript check |
 | `npm test` | Unit tests (Vitest): every timeline edit operation, undo/redo, snapping, save/load, plus the playback compositor and clock |
 | `npm run build` | Type-check + production frontend build into `dist/` |
-| `npm run app:build` | Optimised release build + NSIS installer in `src-tauri/target/release/bundle/nsis/` |
+| `npm run app:build` | Optimised release build + NSIS installer (lite: uses the PC's FFmpeg) in `src-tauri/target/release/bundle/nsis/` |
+| `npm run app:build:full` | Same, with FFmpeg bundled. Run `scripts\bundle-ffmpeg.ps1` first ([RELEASE.md](docs/RELEASE.md)) |
 | `cd src-tauri; cargo test` | Backend tests, including real imports and real proxy encodes of generated video, image and audio files (needs FFmpeg) |
 | `powershell -ExecutionPolicy Bypass -File scripts\make-test-media.ps1` | Creates `test-media/` with sample files in all 12 formats, a corrupt file and an unsupported one, plus frame-counter clips and an alpha overlay for checking playback |
 
@@ -187,3 +188,5 @@ File-by-file guides:
 4. ~~Editing tools: adjustments, text, effects, transitions, audio, keyframes, speed; final frame renderer~~ ✔
 5. ~~Export through FFmpeg with progress reporting~~ ✔
 6. ~~Project files, autosave and recovery, relinking, templates, subtitles/SRT, waveforms, reverse, markers~~ ✔
+7. ~~Release: FFmpeg locator and bundling, cache cleanup, stress tests, Windows installer, docs~~ ✔ (beta)
+8. Next: test on a clean Windows install, choose a license, sign the installer, publish FFmpeg's source with the full installer

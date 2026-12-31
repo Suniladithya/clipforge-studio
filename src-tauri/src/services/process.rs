@@ -46,7 +46,8 @@ pub struct SpawnOptions<'a> {
 }
 
 fn spawn(program: &str, args: &[OsString], opts: SpawnOptions) -> AppResult<Child> {
-    let mut cmd = Command::new(program);
+    // Always by full path (see services::tools): never Windows' own search order.
+    let mut cmd = Command::new(super::tools::resolve(program));
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -67,7 +68,9 @@ fn spawn(program: &str, args: &[OsString], opts: SpawnOptions) -> AppResult<Chil
 
     cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            AppError::NotFound(format!("{program} is not installed or not on PATH"))
+            AppError::NotFound(format!(
+                "{program} was not found. Install FFmpeg (for example: winget install Gyan.FFmpeg), then use \"Check again\" in the status bar."
+            ))
         } else {
             AppError::Io(format!("could not start {program}: {e}"))
         }

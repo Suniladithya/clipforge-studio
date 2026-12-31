@@ -8,7 +8,7 @@ export class AudioGraph {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
-  private readonly gains = new WeakMap<HTMLMediaElement, GainNode>();
+  private readonly gains = new WeakMap<HTMLMediaElement, { source: MediaElementAudioSourceNode; gain: GainNode }>();
   private buf: Float32Array<ArrayBuffer> | null = null;
 
   private context(): AudioContext {
@@ -32,16 +32,28 @@ export class AudioGraph {
   /** Sets an element's gain (linear, 0..2), ramping briefly to avoid clicks. */
   setGain(el: HTMLMediaElement, gain: number): void {
     const ctx = this.context();
-    let node = this.gains.get(el);
-    if (!node) {
-      node = ctx.createGain();
-      ctx.createMediaElementSource(el).connect(node);
-      node.connect(this.master as GainNode);
-      this.gains.set(el, node);
+    let route = this.gains.get(el);
+    if (!route) {
+      const gainNode = ctx.createGain();
+      const source = ctx.createMediaElementSource(el);
+      source.connect(gainNode);
+      gainNode.connect(this.master as GainNode);
+      route = { source, gain: gainNode };
+      this.gains.set(el, route);
     }
+    const node = route.gain;
     const g = Math.max(0, Math.min(2, gain));
     if (Math.abs(node.gain.value - g) < 1e-4) return;
     node.gain.setTargetAtTime(g, ctx.currentTime, 0.015);
+  }
+
+  /** Disconnects an element that is being thrown away, so the graph doesn't keep it alive. */
+  release(el: HTMLMediaElement): void {
+    const route = this.gains.get(el);
+    if (!route) return;
+    route.source.disconnect();
+    route.gain.disconnect();
+    this.gains.delete(el);
   }
 
   /** RMS level of the mixed output (0..~1), for meters and tests. */

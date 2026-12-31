@@ -5,6 +5,7 @@ import { isTauri } from "@/lib/tauri/commands";
 import { useExportStore } from "@/store/exportStore";
 import { useMediaStore } from "@/store/mediaStore";
 import { useProjectPrefs, useProjectStore } from "@/store/projectStore";
+import { useWaveformStore } from "@/store/waveformStore";
 import { confirmLeave, reportMissingMedia } from "./projectActions";
 
 /** How often the autosave timer looks for unsaved changes. */
@@ -31,7 +32,11 @@ export function useProjectBridge(): void {
 
     // Missing media: once the opened project's library has loaded.
     const offMedia = useMediaStore.subscribe((s, prev) => {
-      if (s.loaded && (!prev.loaded || s.projectId !== prev.projectId)) reportMissingMedia();
+      if (s.loaded && (!prev.loaded || s.projectId !== prev.projectId)) {
+        reportMissingMedia();
+        // Free the previous project's waveforms.
+        useWaveformStore.getState().retain(new Set(s.assets.map((a) => a.id)));
+      }
     });
 
     let lastAutosave = Date.now();

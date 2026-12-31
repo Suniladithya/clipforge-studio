@@ -15,6 +15,8 @@ interface WaveformState {
   request: (assetId: number) => void;
   /** Drops a waveform (e.g. after the file was relinked). */
   forget: (assetId: number) => void;
+  /** Drops waveforms of assets not in `ids` (another project was opened). */
+  retain: (ids: ReadonlySet<number>) => void;
 }
 
 const queue: number[] = [];
@@ -48,6 +50,14 @@ export const useWaveformStore = create<WaveformState>()((set, get) => {
         if (!s.peaks.has(id)) return {};
         const peaks = new Map(s.peaks);
         peaks.delete(id);
+        return { peaks };
+      }),
+    retain: (ids) =>
+      set((s) => {
+        const stale = [...s.peaks.keys()].filter((id) => !ids.has(id) && s.peaks.get(id) !== "loading");
+        if (stale.length === 0) return {};
+        const peaks = new Map(s.peaks);
+        stale.forEach((id) => peaks.delete(id));
         return { peaks };
       }),
   };

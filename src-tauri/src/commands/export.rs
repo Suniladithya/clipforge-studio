@@ -31,7 +31,7 @@ pub struct Capabilities {
 /// Opens the save dialog for an MP4. Returns a token for the chosen path, or None if cancelled.
 #[tauri::command]
 pub async fn choose_export_destination(app: AppHandle, state: State<'_, AppState>, suggested_name: String) -> AppResult<Option<Destination>> {
-    let dialog = app.dialog().file().add_filter("MP4 video", &["mp4"]).set_file_name(sanitize_name(&suggested_name, "mp4"));
+    let dialog = app.dialog().file().add_filter("MP4 video", &["mp4"]).set_title("Export video").set_file_name(sanitize_name(&suggested_name, "mp4"));
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;

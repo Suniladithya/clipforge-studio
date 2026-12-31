@@ -6,6 +6,8 @@ dist/
 # Rust / Tauri
 src-tauri/target/
 src-tauri/gen/schemas/
+# FFmpeg copied in by scripts/bundle-ffmpeg.ps1 for `npm run app:build:full`
+src-tauri/resources/ffmpeg/
 
 # Editor / OS
 .vscode/*

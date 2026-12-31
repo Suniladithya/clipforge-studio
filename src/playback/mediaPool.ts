@@ -36,6 +36,9 @@ export interface BindRequest {
   required: boolean;
 }
 
+/** Binds (about one per rendered frame) an empty element may sit unused before it is removed (~5 s). */
+const IDLE_BINDS = 300;
+
 export class MediaPool {
   private slots: Slot[] = [];
   private clock = 0;
@@ -45,6 +48,8 @@ export class MediaPool {
     private readonly cap: number,
     private readonly host: HTMLElement,
     private readonly onChange: () => void,
+    /** Called before an element is thrown away (e.g. to unhook it from the audio graph). */
+    private readonly onRemove: (el: HTMLMediaElement) => void = () => undefined,
   ) {}
 
   get size(): number {
@@ -147,6 +152,17 @@ export class MediaPool {
     // Over capacity (a burst of required clips): empty the least recently used idle ones.
     const idle = this.slots.filter((s) => !s.claimed && s.url !== null).sort((a, b) => a.lastUsed - b.lastUsed);
     while (this.loadedCount() > this.cap && idle.length > 0) this.empty(idle.shift()!);
+    // ...and drop extra empty elements that have not been used for a while, so a
+    // burst doesn't leave the pool larger for good (recently used ones are kept:
+    // recreating them at every cut would make playback stutter).
+    for (let i = this.slots.length - 1; i >= 0 && this.slots.length > this.cap; i--) {
+      const s = this.slots[i]!;
+      if (!s.claimed && s.url === null && this.clock - s.lastUsed > IDLE_BINDS) {
+        this.onRemove(s.el);
+        s.el.remove();
+        this.slots.splice(i, 1);
+      }
+    }
     return out;
   }
 
@@ -157,6 +173,7 @@ export class MediaPool {
   destroy(): void {
     for (const s of this.slots) {
       this.empty(s);
+      this.onRemove(s.el);
       s.el.remove();
     }
     this.slots = [];

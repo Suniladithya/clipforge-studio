@@ -11,8 +11,9 @@ import type { SystemInfo } from "@/types/system";
 
 export { isTauri };
 
-export function getSystemInfo(): Promise<SystemInfo> {
-  return invoke<SystemInfo>("get_system_info");
+/** `recheck` searches for FFmpeg/FFprobe again (after the user installed them). */
+export function getSystemInfo(recheck = false): Promise<SystemInfo> {
+  return invoke<SystemInfo>("get_system_info", { recheck });
 }
 
 // ---- Media ----------------------------------------------------------------

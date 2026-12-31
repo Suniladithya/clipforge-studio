@@ -128,8 +128,9 @@ export class PlaybackEngine {
     });
     document.body.appendChild(this.host);
     const changed = () => this.requestRender();
-    this.videos = new MediaPool("video", VIDEO_ELEMENTS, this.host, changed);
-    this.audios = new MediaPool("audio", AUDIO_ELEMENTS, this.host, changed);
+    const release = (el: HTMLMediaElement) => this.audio.release(el);
+    this.videos = new MediaPool("video", VIDEO_ELEMENTS, this.host, changed, release);
+    this.audios = new MediaPool("audio", AUDIO_ELEMENTS, this.host, changed, release);
     this.images = new ImageCache(IMAGES, changed);
     this.indexAssets();
 

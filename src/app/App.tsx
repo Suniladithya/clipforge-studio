@@ -12,6 +12,7 @@ import { StatusBar } from "@/features/status-bar/StatusBar";
 import { LeftPanel } from "@/features/subtitles/LeftPanel";
 import { AssetDragGhost } from "@/features/timeline/TimelineOverlays";
 import { TimelinePanel } from "@/features/timeline/TimelinePanel";
+import { FfmpegNotice } from "@/features/system/FfmpegNotice";
 import { TopBar } from "@/features/topbar/TopBar";
 
 /** Composes the workspace. Each region owns its own state via Zustand stores. */
@@ -21,7 +22,12 @@ export function App() {
   return (
     <>
       <EditorLayout
-        topBar={<TopBar />}
+        topBar={
+          <>
+            <TopBar />
+            <FfmpegNotice />
+          </>
+        }
         left={<LeftPanel />}
         center={<PreviewPanel />}
         right={<InspectorPanel />}

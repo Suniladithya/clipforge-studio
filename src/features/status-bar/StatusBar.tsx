@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { cn } from "@/lib/cn";
 import type { ToolStatus } from "@/types/system";
-import { useSystemInfo } from "./useSystemInfo";
+import { toolsMissing, useSystemInfo, useSystemStore } from "./useSystemInfo";
 
 function StatusDot({ tone }: { tone: "ok" | "warn" | "idle" }) {
   return (
@@ -20,7 +20,10 @@ function ToolIndicator({ name, tool }: { name: string; tool: ToolStatus }) {
   // "ffmpeg version 7.1-full_build ..." -> "7.1-full_build"
   const version = tool.version?.split(" ")[2];
   return (
-    <span className="flex items-center gap-1.5" title={tool.version ?? `${name} was not found on PATH`}>
+    <span
+      className="flex items-center gap-1.5"
+      title={tool.available ? `${tool.version ?? name}\n${tool.path ?? ""}` : `${name} was not found or could not be started`}
+    >
       <StatusDot tone={tool.available ? "ok" : "warn"} />
       {name}
       <span className="text-fg-subtle">{tool.available ? (version ?? "found") : "not found"}</span>
@@ -35,7 +38,7 @@ export const StatusBar = memo(function StatusBar() {
     <footer className="flex h-6 shrink-0 items-center gap-4 border-t border-border bg-panel-raised px-3 text-2xs text-fg-muted">
       {state.status === "loading" && (
         <span className="flex items-center gap-1.5">
-          <StatusDot tone="idle" /> Connecting to backend…
+          <StatusDot tone="idle" /> Checking FFmpeg…
         </span>
       )}
       {state.status === "browser" && (
@@ -52,6 +55,7 @@ export const StatusBar = memo(function StatusBar() {
         <>
           <ToolIndicator name="FFmpeg" tool={state.info.ffmpeg} />
           <ToolIndicator name="FFprobe" tool={state.info.ffprobe} />
+          {toolsMissing(state) && <CheckAgain />}
           <span className="ml-auto text-fg-subtle">
             v{state.info.appVersion} · {state.info.os}/{state.info.arch}
           </span>
@@ -60,3 +64,17 @@ export const StatusBar = memo(function StatusBar() {
     </footer>
   );
 });
+
+function CheckAgain() {
+  const checking = useSystemStore((s) => s.checking);
+  return (
+    <button
+      type="button"
+      disabled={checking}
+      onClick={() => void useSystemStore.getState().load(true)}
+      className="rounded border border-border px-1.5 text-fg hover:bg-surface disabled:opacity-50"
+    >
+      {checking ? "Checking…" : "Check again"}
+    </button>
+  );
+}

@@ -2,6 +2,9 @@
 export interface ToolStatus {
   available: boolean;
   version: string | null;
+  /** Where it was found (see src-tauri/src/services/tools.rs). */
+  source: "bundled" | "portable" | "path" | "installed" | "notFound";
+  path: string | null;
 }
 
 export interface SystemInfo {

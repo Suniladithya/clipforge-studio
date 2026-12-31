@@ -75,6 +75,8 @@ fn media_worker_count() -> usize {
 }
 
 fn init_state(app: &tauri::App) -> Result<AppState, Box<dyn std::error::Error>> {
+    // Find FFmpeg/FFprobe (bundled copy first, then PATH and common install places).
+    services::tools::init(app.path().resource_dir().ok());
     // %LOCALAPPDATA%\com.clipforge.studio on Windows (not roaming: data can be large).
     let data_dir = app.path().app_local_data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
@@ -85,6 +87,16 @@ fn init_state(app: &tauri::App) -> Result<AppState, Box<dyn std::error::Error>> 
     let proxies_dir = app.path().app_cache_dir()?.join("proxies");
 
     let db = Db::open(&data_dir.join("clipforge.db"))?;
+    let cache = app.path().app_cache_dir()?;
+    // Remove cache files nothing refers to any more (left by killed jobs, deleted assets).
+    services::cache_sweep::sweep_in_background(
+        db.clone(),
+        services::cache_sweep::CacheDirs {
+            referenced: vec![thumbs_dir.clone(), proxies_dir.clone()],
+            waveforms: cache.join("waveforms"),
+            scratch: vec![cache.join("render"), cache.join("export")],
+        },
+    );
     let notifier = Arc::new(EventNotifier(app.handle().clone()));
     let proxies = ProxyService::start(db.clone(), proxies_dir, notifier.clone())?;
     let importer = ImportService::start(db.clone(), thumbs_dir, notifier, media_worker_count(), Some(proxies.clone()))?;

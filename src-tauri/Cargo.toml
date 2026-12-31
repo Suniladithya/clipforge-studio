@@ -1,6 +1,6 @@
 [package]
 name = "clipforge-studio"
-version = "0.1.0"
+version = "0.9.0"
 description = "ClipForge Studio - local desktop video editor"
 authors = ["ClipForge Studio"]
 edition = "2021"
